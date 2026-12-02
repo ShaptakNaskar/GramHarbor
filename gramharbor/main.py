@@ -8,7 +8,7 @@ import signal
 import aiohttp
 from telethon import TelegramClient, events
 
-from . import admin, downloads, progress, transfer
+from . import admin, downloads, drive, progress, transfer
 from .config import Config, UserError, private_path
 from .core import App
 from .db import Database
@@ -67,6 +67,7 @@ async def run(config, login=False, check=False):
                                          timeout=aiohttp.ClientTimeout(total=20))
             downloads.install(app, http)
             transfer.install(app)
+            drive.install(app)
             progress.install(app)
             client.add_event_handler(app.route, events.NewMessage())
             for signum in (signal.SIGTERM, signal.SIGINT):
