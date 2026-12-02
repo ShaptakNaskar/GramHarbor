@@ -102,6 +102,7 @@ async def multipart(app, scratch):
     path = directory / "gramharbor-smoke.bin"
     payload = b"GramHarbor integration fixture\n" * 39000
     path.write_bytes(payload)
+    app.config.values["SPLIT_MODE"] = "raw"
     scratch_parts = scratch / "local-test"
     scratch_parts.mkdir()
     paths, digest = split_file(path, scratch_parts, 1024**2)
@@ -111,7 +112,14 @@ async def multipart(app, scratch):
     data = app.db.task(task["id"])["data"]
     assert len(data["parts"]) == 2 and all(p.get("message") for p in data["parts"])
     assert not path.exists() and data["join_sha256"] == digest
-    print("PASS multipart upload receipts, checksum and cleanup", flush=True)
+    received = hashlib.sha256()
+    for part in data["parts"]:
+        message = await app.client.get_messages("me", ids=part["message"])
+        assert message.file.name == part["name"]
+        async for chunk in app.client.iter_download(message.media):
+            received.update(chunk)
+    assert received.hexdigest() == digest
+    print("PASS multipart filenames, downloaded SHA-256, receipts and cleanup", flush=True)
 
 
 async def media(app):

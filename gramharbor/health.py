@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import time
 from dataclasses import dataclass
 
 from .ui import lines
@@ -37,7 +38,17 @@ async def snapshot(app):
     qbit, aria = await asyncio.gather(check("qbit", "qBittorrent"), check("aria", "Aria2"))
     telegram = Service("Telegram", "Online" if app.client.is_connected() else "Unreachable")
     drive = getattr(app, "drive", None)
-    google = Service("Google Drive", "Configured" if drive and drive.available() else "Not configured")
+    google = Service("Google Drive", "Not configured")
+    if drive and drive.available():
+        expiry, google = getattr(drive, "_health", (0, google))
+        if time.monotonic() >= expiry:
+            try:
+                async with asyncio.timeout(5):
+                    await drive.call("about", "--json", "--", drive.target())
+                google = Service("Google Drive", "Online")
+            except Exception:
+                google = Service("Google Drive", "Unreachable")
+            drive._health = time.monotonic() + 60, google
     return [qbit, aria, telegram, google]
 
 

@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
 import re
 import shutil
 from urllib.parse import urljoin, urlsplit
@@ -16,9 +18,28 @@ from .ui import code, italic, join, lines, paragraphs
 TORRENT_LIMIT = 4 * 1024**2
 
 
+def held(app, directory):
+    device = Path(directory).stat().st_dev
+    return sum(amount for volume, amount in getattr(app, "disk_claims", {}).values()
+               if volume == device)
+
+
+@contextmanager
+def reservation(app, directory, extra):
+    space(app, directory, extra)
+    if not hasattr(app, "disk_claims"):
+        app.disk_claims = {}
+    token = object()
+    app.disk_claims[token] = (Path(directory).stat().st_dev, extra)
+    try:
+        yield
+    finally:
+        del app.disk_claims[token]
+
+
 def space(app, directory, extra=0):
     floor = app.db.get("min_free_mib", app.config.integer("MIN_FREE_MIB", 1024, 64, 10**6))
-    if shutil.disk_usage(directory).free < floor * 1024**2 + extra:
+    if shutil.disk_usage(directory).free < floor * 1024**2 + extra + held(app, directory):
         raise UserError("Insufficient disk space above the configured reserve.")
 
 
@@ -150,34 +171,36 @@ class Downloads:
                     if attempt == 4:
                         raise
                     await asyncio.sleep(1)
-        while True:
-            _, _, info = await self.inspect(task)
-            metrics = {k: info[k] for k in ("state", "name", "current", "total", "rate", "seeds", "peers")
-                       if k in info}
-            app.db.update(task_id, "downloading", metrics=metrics)
-            if info["failed"]:
-                raise UserError(f"{engine.label} reported a failed or removed download.")
-            if info["done"]:
-                files = [mount.to_host(name, root) for name in info["paths"]]
-                if not files or any(not path.is_file() for path in files):
-                    raise UserError("Downloaded files could not be verified in the configured mount.")
-                if data.get("local_only"):
-                    app.db.update(task_id, "completed", files=[str(path) for path in files],
-                                  file_sizes=[path.stat().st_size for path in files],
-                                  kept=True, error=None)
-                else:
-                    await app.transfer.finish(task_id, files, root)
-                return
-            if info["state"] == "paused" or info["state"].startswith(("stopped", "paused")):
-                app.db.update(task_id, "paused")
-                return
-            try:
-                space(app, root, max(info["total"] - info["current"], 0))
-            except UserError:
-                await engine.control("pause", engine_id)
-                app.db.update(task_id, "paused", error="Disk reserve reached; free space before resuming.")
-                return
-            await asyncio.sleep(3)
+        with ExitStack() as claim:
+            while True:
+                _, _, info = await self.inspect(task)
+                claim.close()
+                metrics = {k: info[k] for k in ("state", "name", "current", "total", "rate", "seeds", "peers")
+                           if k in info}
+                app.db.update(task_id, "downloading", metrics=metrics)
+                if info["failed"]:
+                    raise UserError(f"{engine.label} reported a failed or removed download.")
+                if info["done"]:
+                    files = [mount.to_host(name, root) for name in info["paths"]]
+                    if not files or any(not path.is_file() for path in files):
+                        raise UserError("Downloaded files could not be verified in the configured mount.")
+                    if data.get("local_only"):
+                        app.db.update(task_id, "completed", files=[str(path) for path in files],
+                                      file_sizes=[path.stat().st_size for path in files],
+                                      kept=True, error=None)
+                    else:
+                        await app.transfer.finish(task_id, files, root)
+                    return
+                if info["state"] == "paused" or info["state"].startswith(("stopped", "paused")):
+                    app.db.update(task_id, "paused")
+                    return
+                try:
+                    claim.enter_context(reservation(app, root, max(info["total"] - info["current"], 0)))
+                except UserError:
+                    await engine.control("pause", engine_id)
+                    app.db.update(task_id, "paused", error="Disk reserve reached; free space before resuming.")
+                    return
+                await asyncio.sleep(3)
 
     async def submit(self, event, query, mode):
         from .transfer import transfer_options
@@ -207,12 +230,27 @@ class Downloads:
 
     async def control(self, event, task_id, action):
         app = self.app
+        resend = action == "retry" and task_id.split()[1:] == ["--resend-unconfirmed"]
+        if resend:
+            task_id = task_id.split()[0]
         task = app.db.task(task_id)
         status, data = task["status"], task["data"]
         if action == "retry":
             if status != "failed":
                 raise UserError("Only failed tasks can be retried.")
-            app.db.update(task_id, "queued", error=None)
+            if resend:
+                parts = data.get("parts", [])
+                pending = [part for part in parts if part["state"] == "sending"]
+                if not pending:
+                    raise UserError("No unconfirmed Telegram parts. Use ordinary retry.")
+                await app.reply(event, "Resending an unconfirmed part may create a duplicate.")
+                if app.db.task(task_id) != task:
+                    raise UserError("Task changed. Check its status.")
+                for part in pending:
+                    part["resend_unconfirmed"] = True
+                app.db.update(task_id, "queued", parts=parts, error=None)
+            else:
+                app.db.update(task_id, "queued", error=None)
         elif action == "resume":
             if status != "paused":
                 raise UserError("Only paused tasks can be resumed.")

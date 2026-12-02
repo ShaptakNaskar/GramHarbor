@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from .config import UserError, private_path
 from .core import arguments
-from .downloads import space
+from .downloads import reservation, space
 from .paths import files_at, safe_component, safe_path
 from .process import run_tool
 from .progress import size
@@ -37,6 +37,11 @@ def drive_link(value):
     if not match:
         raise UserError("Expected a Drive file or folder URL.")
     return match[2], match[1] == "folders"
+
+
+def remote_md5(info):
+    return next((value.lower() for key, value in (info.get("Hashes") or {}).items()
+                 if key.lower() == "md5" and value), None)
 
 
 def md5(path):
@@ -99,7 +104,7 @@ class Drive:
             target = self.target(key)
             await self.copy(task_id, "copyto", "--immutable", "--checksum", "--", path, target)
             info = await self.listing(target, "--stat", "--hash", "--hash-type", "MD5")
-            digest = info.get("Hashes", {}).get("MD5")
+            digest = remote_md5(info)
             if info.get("Size") != path.stat().st_size or not info.get("ID"):
                 raise UserError("Drive size or object ID could not be verified.")
             if digest and digest != await asyncio.to_thread(md5, path):
@@ -133,10 +138,10 @@ class Drive:
             for row in rows:
                 relative = remote_path(row["Path"])
                 targets.append((safe_path(root, relative), row))
-            space(app, root, sum(max(0, row["Size"]) for _, row in targets))
-            await self.copy(task_id, flag, identity, "copy", "--checksum", "--", self.target(), root)
+            with reservation(app, root, sum(max(0, row["Size"]) for _, row in targets)):
+                await self.copy(task_id, flag, identity, "copy", "--checksum", "--", self.target(), root)
             for path, row in targets:
-                digest = row.get("Hashes", {}).get("MD5")
+                digest = remote_md5(row)
                 if not path.is_file() or (row["Size"] >= 0 and path.stat().st_size != row["Size"]):
                     raise UserError("A downloaded Drive file did not match its expected size.")
                 if digest and digest != await asyncio.to_thread(md5, path):
@@ -146,9 +151,11 @@ class Drive:
                 raise UserError("Drive folder contents changed during download.")
         else:
             space(app, root)
-            path = safe_path(root, "drive-" + identity)
-            await self.copy(task_id, "backend", "copyid", "--", self.target(), identity, path)
-            paths = [path]
+            await self.copy(task_id, "backend", "copyid", "--", self.target(), identity,
+                            root.as_posix() + "/")
+            paths = files_at(root)
+            if len(paths) != 1:
+                raise UserError("Expected one Drive file. Staged files were retained.")
             app.db.update(task_id, drive_download_check="Rclone reported a successful copy by ID")
         if not paths or any(not path.is_file() for path in paths):
             raise UserError("Drive did not produce a downloadable file.")
@@ -183,6 +190,10 @@ def install(app):
 
     async def list_files(event, query, search=False):
         prefix = query.strip()
+        page = 1
+        if match := re.search(r"(?:^|\s)--page\s+(\d+)$", prefix):
+            page = max(1, int(match[1]))
+            prefix = prefix[:match.start()].strip()
         rows = await drive.listing(drive.target("" if search else prefix),
                                    *(["--recursive"] if search else []))
         if search:
@@ -190,10 +201,10 @@ def install(app):
         ui = app.ui
         entries = [join(code(row["Path"]), "  ", italic(
             "Folder" if row["IsDir"] else size(row["Size"]) if row["Size"] >= 0 else "Size unknown"
-        )) for row in rows[:30]]
+        )) for row in sorted(rows, key=lambda row: row["Path"])[30*(page-1):30*page]]
         await app.reply(event, paragraphs(
             ui.header("Drive search" if search else "Google Drive"),
-            ui.row("Matches", len(rows)),
+            ui.row("Matches", len(rows)), ui.row("Page", f"{page}/{max(1, (len(rows)+29)//30)}"),
             lines(*entries) if entries else "No matching Drive objects.",
         ))
 

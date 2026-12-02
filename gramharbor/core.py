@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import shlex
+import time
 from dataclasses import dataclass
 
 from telethon.errors import FloodWaitError
@@ -120,7 +121,17 @@ class App:
     async def route(self, event):
         if (event.raw_text or "").startswith(GENERATED):
             return
-        parsed = parse(event.raw_text or "", self.prefix)
+        text = event.raw_text or ""
+        rows = [row for row in text.splitlines() if row.strip()]
+        if len(rows) > 1 and all(parse(row, self.prefix) for row in rows):
+            if not self.db.claim(event.chat_id, event.id):
+                return
+            for row in rows:
+                await self.route_command(event, parse(row, self.prefix), claimed=True)
+            return
+        await self.route_command(event, parse(text, self.prefix))
+
+    async def route_command(self, event, parsed, claimed=False):
         owner = owner_message(event, self.owner, self.config.ids("OWNER_CHATS"))
         try:
             if parsed and (command := self.registry.index.get(parsed[0])):
@@ -135,7 +146,7 @@ class App:
                         return
                 elif not owner:
                     return
-                if not self.db.claim(event.chat_id, event.id):
+                if not claimed and not self.db.claim(event.chat_id, event.id):
                     return
                 if owner:
                     await self.owner_action(event)
@@ -169,6 +180,8 @@ class App:
 
     async def work(self, task_id):
         task = self.db.task(task_id)
+        started = time.monotonic()
+        self.db.update(task_id, active_since=time.time())
         try:
             await self.workflows[task["kind"]](task_id)
         except UserError as error:
@@ -177,6 +190,11 @@ class App:
             self.db.update(task_id, "failed", error=f"Operation failed ({type(error).__name__}).")
             log.warning("task_error task=%s kind=%s", task_id, type(error).__name__)
 
+        finally:
+            self.db.update(task_id, active_since=None,
+                           active_seconds=task["data"].get("active_seconds", 0)
+                           + time.monotonic() - started)
+
     async def queue(self):
         while True:
             for task_id, worker in list(self.running.items()):
@@ -184,6 +202,9 @@ class App:
                     self.running.pop(task_id)
                     if not worker.cancelled():
                         worker.result()
+            if self.db.get("drain", False):
+                await asyncio.sleep(1)
+                continue
             slots = self.db.get("concurrency", self.config.integer("CONCURRENCY", 2, 1, 8))
             for task in self.db.tasks(active=True, limit=-1):
                 if len(self.running) >= slots:

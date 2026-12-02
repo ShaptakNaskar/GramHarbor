@@ -144,6 +144,11 @@ def render(app, task):
     now = time.time()
     end = data.get("stage_started", task["updated"]) if status in FINAL else now
     timing = [ui.row("Elapsed", elapsed(end - task["created"]))]
+    if "active_seconds" in data or data.get("active_since"):
+        active = data.get("active_seconds", 0)
+        if data.get("active_since"):
+            active += max(0, now - data["active_since"])
+        timing.append(ui.row("Active", elapsed(active)))
     statistics = []
     if status in {"downloading", "uploading", "processing", "paused"}:
         if total > 0:
@@ -197,7 +202,7 @@ def render(app, task):
             italic(f"Join the numbered parts in order into {shorten(data['join_name'], 140)}."),
             ui.row("SHA-256", data["join_sha256"], mono=True),
         ])
-    if any(re.search(r"\.7z\.[0-9]+$", item["path"]) for item in data.get("parts", [])):
+    if any(re.search(r"\.7z\.[0-9]+$", item.get("path", "")) for item in data.get("parts", [])):
         output.append(italic("Place the volumes together and open the first with 7-Zip."))
 
     if status in FINAL:

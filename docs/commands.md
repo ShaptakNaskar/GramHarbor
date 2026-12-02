@@ -53,3 +53,8 @@ python -c "import hashlib,secrets; game='example1'; choice='rock'; salt=secrets.
 ```
 
 Send only `.move ID commit HASH` first. Once both commitments are recorded, send `.move ID reveal CHOICE SALT`. Board games render in text. Chess and Battleship are deferred.
+### Transfer recovery and maintenance
+
+Use `.retry ID` first. Check Saved Messages or the target chat for the exact part caption when a receipt is missing. Use `.retry ID --resend-unconfirmed` only if you accept a duplicate. Accepted parts are skipped.
+
+Send `.drain on` to hold queued jobs. Use `.drain` until running jobs reaches zero, then perform maintenance. The setting survives restarts. Use `.drain off` to resume scheduling. Multiple prefixed commands can be sent on separate lines. Append `--page 2` to a Drive listing or search for the next 30 paths.

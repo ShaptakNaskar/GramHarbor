@@ -40,3 +40,4 @@ Use `.theme` to choose among `modern`, `minimal` and `terminal`. See [Telegram a
 - [Setup, upgrades and troubleshooting](docs/deployment.md)
 - [Implementation plan](IMPLEMENTATION_PLAN.md) and [test matrix](TEST_MATRIX.md)
 - [Security policy](SECURITY.md), [contributing](CONTRIBUTING.md), [license](LICENSE), and [third-party notices](THIRD_PARTY_NOTICES.md)
+For Telegram documents above 10 MiB, TELEGRAM_UPLOAD_CONCURRENCY accepts 1–4. The default of 1 uses the standard Telethon uploader. Start with 2 for a low-memory two-core host. Each in-flight chunk carries up to 512 KiB before transport overhead. See [commands](docs/commands.md) for recovery and deployment drain controls.

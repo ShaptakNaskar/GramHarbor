@@ -20,3 +20,7 @@ Drive commands and CLI verification are covered by automated mocks. The running 
 Live peer-to-peer swarm completion, an interrupted active job across a service restart, host reboot, files above 2 GiB, and real second-player or AFK conversations remain untested. qBittorrent v2-only metadata, torrent file selection, per-byte Telegram upload resume, and provider-specific media behavior remain limited. Chess and Battleship are deferred. Optional utilities such as translation, weather, voice transcription, polls and GIF conversion are outside this release. Existing-file uploads retain their source. File deletion is available through a separate reviewed command.
 
 The [test matrix](TEST_MATRIX.md) records checks by area. The [command reference](docs/commands.md) documents supported features and deployment limits.
+
+### Transfer reliability update
+
+Adds explicit recovery for unconfirmed Telegram deliveries, opt-in parallel chunk staging, persistent queue drain, active processing time, multiline commands and paginated Drive results. Drive health uses a live quota probe cached for 60 seconds. Hash verification accepts both uppercase and lowercase MD5 keys. Existing SQLite schema version 1 is supported.

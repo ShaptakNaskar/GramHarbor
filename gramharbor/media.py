@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .config import UserError, private_path
 from .core import arguments
-from .downloads import space
+from .downloads import reservation, space
 from .paths import PublicResolver, files_at, public_url, safe_path
 from .process import run_tool
 from .progress import elapsed
@@ -225,8 +225,8 @@ class Media:
                     image = next((path for path in result if path.suffix.lower() in
                                   {".jpg", ".jpeg", ".png", ".webp"}), None)
                     if ".converted." not in files[0].name:
-                        space(app, root, files[0].stat().st_size)
-                        await self.transcode(task_id, files[0], data.get("format", "mp3"), image)
+                        with reservation(app, root, files[0].stat().st_size):
+                            await self.transcode(task_id, files[0], data.get("format", "mp3"), image)
                     result = files_at(root)
                 if not result:
                     raise UserError("No downloadable media was produced within the configured limits.")

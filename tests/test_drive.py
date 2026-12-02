@@ -24,7 +24,7 @@ async def test_upload_verification(tmp_path):
     drive = Drive(SimpleNamespace(config=Config({"STATE_DIR": str(tmp_path),
                                                  "DRIVE_REMOTE": "example"}), db=db))
     drive.copy = AsyncMock()
-    drive.listing = AsyncMock(return_value={"Size": 9, "ID": "abc", "Hashes": {"MD5": md5(source)}})
+    drive.listing = AsyncMock(return_value={"Size": 9, "ID": "abc", "Hashes": {"md5": md5(source)}})
     assert "1 MD5" in await drive.upload("task", [source], tmp_path)
     assert drive.copy.call_args.args[-1] == "example:GramHarbor/task/item"
     drive.listing.return_value = {"Size": 3, "ID": "abc"}

@@ -5,19 +5,47 @@ import re
 import shutil
 import time
 import zipfile
+from contextlib import closing, nullcontext
 from pathlib import Path
 
+from telethon import functions, helpers, types
 from telethon.errors import FloodWaitError
 
 from .config import UserError
 from .core import arguments
-from .downloads import space
+from .downloads import reservation
 from .engines import MissingJob
 from .paths import files_at, safe_component, safe_path
 from .process import run_tool
+from .volumes import VolumeReader, plan_volumes
 
 
 MIB = 1024**2
+
+
+async def upload_chunks(app, path, size, concurrency, progress, reader=None):
+    chunk_size = 512 * 1024
+    count = (size + chunk_size - 1) // chunk_size
+    file_id = helpers.generate_random_long()
+    sent = 0
+
+    async def save(index, chunk):
+        nonlocal sent
+        request = functions.upload.SaveBigFilePartRequest(file_id, index, count, chunk)
+        if not await app.telegram(app.client, request):
+            raise OSError("Telegram rejected an upload chunk")
+        sent += len(chunk)
+        progress(sent, size)
+
+    with (path.open("rb") if reader is None else nullcontext(reader)) as source:
+        for start in range(0, count, concurrency):
+            async with asyncio.TaskGroup() as group:
+                for index in range(start, min(start + concurrency, count)):
+                    chunk = source.read(chunk_size)
+                    if len(chunk) != min(chunk_size, size - index * chunk_size):
+                        raise UserError("Source size changed during upload.")
+                    group.create_task(save(index, chunk))
+    return types.InputFileBig(file_id, count, path.name)
 
 
 def transfer_options(app, query, workflow):
@@ -143,20 +171,29 @@ class Transfer:
             raise UserError("Telegram cannot deliver an empty file set.")
         if len(paths) == 1 and paths[0].stat().st_size <= limit:
             prepared = paths
+        elif app.config.get("SPLIT_MODE", "raw") == "raw":
+            stamps = [identity(path) for path in paths]
+            name = paths[0].name if len(paths) == 1 else f"{task_id}.zip"
+            parts, digest = await asyncio.to_thread(plan_volumes, paths, parent, name, limit)
+            for path, stamp in zip(paths, stamps):
+                unchanged(path, stamp)
+            app.db.update(task_id, "uploading", parts=parts, peak_staging=0, join_sha256=digest, join_name=name)
+            return parts
         else:
             async with self.prepare_lock:
+                if app.config.get("SPLIT_MODE") != "7z":
+                    raise UserError("Use raw or 7z for SPLIT_MODE.")
+                binary = shutil.which("7zz") or shutil.which("7z")
+                if not binary:
+                    raise UserError("Install 7-Zip or configure raw splitting.")
                 directory = self.staging(task_id)
                 directory.mkdir(parents=True, exist_ok=False)
-                mode = app.config.get("SPLIT_MODE", "raw")
-                preparation = "archive" if mode == "7z" or len(paths) > 1 else "split"
-                app.db.update(task_id, "processing", staging_started=True, preparation=preparation)
-                if mode == "7z":
-                    space(app, directory, total + 16 * MIB)
+                peak = total + 16 * MIB
+                app.db.update(task_id, "processing", staging_started=True,
+                              peak_staging=peak, preparation="archive")
+                with reservation(app, directory, peak):
                     listing = directory / "archive-input.txt"
                     listing.write_text("\n".join(str(path) for path in paths), encoding="utf-8")
-                    binary = shutil.which("7zz") or shutil.which("7z")
-                    if not binary:
-                        raise UserError("Install 7-Zip or configure raw splitting.")
                     target = directory / f"{task_id}.7z"
                     try:
                         await run_tool(binary, "a", "-mx=0", "-mmt=1", "-scsUTF-8",
@@ -166,49 +203,47 @@ class Transfer:
                     prepared = sorted(directory.glob("*.7z.*"))
                     if not prepared:
                         raise UserError("7-Zip produced no volumes.")
-                elif mode == "raw":
-                    source = paths[0]
-                    if len(paths) > 1:
-                        space(app, directory, 2 * total + 16 * MIB)
-                        source = directory / f"{task_id}.zip"
-                        await asyncio.to_thread(zip_files, paths, parent, source)
-                    if source.stat().st_size > limit:
-                        space(app, directory, source.stat().st_size)
-                        prepared, digest = await asyncio.to_thread(split_file, source, directory, limit)
-                        app.db.update(task_id, join_sha256=digest, join_name=source.name)
-                    else:
-                        prepared = [source]
-                    if source not in paths and source not in prepared:
-                        source.unlink()
-                else:
-                    raise UserError("Use raw or 7z for SPLIT_MODE.")
         parts = [{"path": str(path), "stamp": identity(path), "state": "ready"} for path in prepared]
         app.db.update(task_id, "uploading", parts=parts)
         return parts
 
     async def deliver_telegram(self, task_id, entity, parts):
         app = self.app
-        aggregate = sum(part["stamp"][2] for part in parts)
+        aggregate = sum(part["length"] if "segments" in part else part["stamp"][2] for part in parts)
         complete = 0
         async with self.upload_lock:
             for index, part in enumerate(parts, 1):
                 marker = f"GramHarbor {task_id} {index}/{len(parts)}"
-                path = Path(part["path"])
-                unchanged(path, part["stamp"])
+                logical = "segments" in part
+                if logical:
+                    length, name = part["length"], part["name"]
+                else:
+                    path = Path(part["path"])
+                    length, name = part["stamp"][2], path.name
+                    unchanged(path, part["stamp"])
                 if part["state"] == "sending":
-                    async for message in app.client.iter_messages(entity, limit=100):
-                        if (message.out and message.raw_text == marker and message.document
-                                and message.document.size == part["stamp"][2]):
+                    history = (app.client.iter_messages(entity, ids=[part["message"]])
+                               if part.get("message") else
+                               app.client.iter_messages(entity, search=marker, limit=None))
+                    async for message in history:
+                        if (message and message.out and message.raw_text == marker and message.document
+                                and message.document.size == length
+                                and getattr(getattr(message, "file", None), "name", None)
+                                in (None, name)):
                             part.update(state="accepted", message=message.id,
                                         media=message.document.id)
                             app.db.update(task_id, parts=parts)
                             break
                     else:
-                        raise UserError("A Telegram delivery is ambiguous. Sources were retained.")
+                        if not part.pop("resend_unconfirmed", False):
+                            raise UserError(f"Part {index}/{len(parts)} has no verified receipt. "
+                                            f"Check the destination before using .retry {task_id} "
+                                            "--resend-unconfirmed. A duplicate is possible.")
                 if part["state"] == "accepted":
-                    complete += part["stamp"][2]
+                    complete += length
                     continue
-                part["state"] = "sending"
+                part.pop("resend_unconfirmed", None)
+                part["state"] = "ready"
                 app.db.update(task_id, "uploading", parts=parts, metrics={})
                 timestamp = time.monotonic()
                 last = timestamp
@@ -222,8 +257,42 @@ class Transfer:
                             total=aggregate, rate=int(sent / max(now - timestamp, 0.05)),
                             part=index, parts=len(parts), part_current=sent, part_total=total))
 
+                concurrency = app.config.integer("TELEGRAM_UPLOAD_CONCURRENCY", 1, 1, 4)
+                if logical:
+                    sources = app.db.task(task_id)["data"]["sources"]
+                    paths = [Path(item["path"]) for item in sources]
+
+                    async def stage_volume(parallel):
+                        with closing(VolumeReader(part, paths)) as reader:
+                            if parallel:
+                                handle = await upload_chunks(app, Path(name), length, concurrency,
+                                                             progress, reader=reader)
+                            else:
+                                handle = await app.client.upload_file(reader, file_size=length,
+                                                                      file_name=name, progress_callback=progress)
+                            reader.verify()
+                            return handle
+
+                    if concurrency > 1 and length > 10 * MIB:
+                        try:
+                            upload = await stage_volume(True)
+                        except* (ConnectionError, OSError):
+                            upload = await app.telegram(stage_volume, False)
+                    else:
+                        upload = await app.telegram(stage_volume, False)
+                else:
+                    upload = str(path)
+                if not logical and concurrency > 1 and length > 10 * MIB:
+                    try:
+                        upload = await upload_chunks(app, path, length, concurrency, progress)
+                    except* (ConnectionError, OSError):
+                        # Chunk staging cannot publish a message. Sequential retry is safe.
+                        upload = str(path)
+                    unchanged(path, part["stamp"])
+                part["state"] = "sending"
+                app.db.update(task_id, parts=parts)
                 try:
-                    message = await app.telegram(app.client.send_file, entity, str(path),
+                    message = await app.telegram(app.client.send_file, entity, upload,
                                                  caption=marker, force_document=True,
                                                  parse_mode=None, progress_callback=progress)
                 except FloodWaitError as error:
@@ -231,10 +300,10 @@ class Transfer:
                     app.db.update(task_id, parts=parts)
                     raise UserError(f"Telegram requested a {error.seconds}s wait. Retry after it.") from None
                 document = getattr(message, "document", None)
-                if not document or document.size != part["stamp"][2] or not message.id:
+                if not document or document.size != length or not message.id:
                     raise UserError("Telegram did not return a matching delivery receipt.")
                 part.update(state="accepted", message=message.id, media=document.id)
-                complete += part["stamp"][2]
+                complete += length
                 app.db.update(task_id, parts=parts)
         return f"Telegram accepted {len(parts)} document(s) and reported matching sizes"
 
@@ -255,7 +324,7 @@ class Transfer:
                 app.db.update(task_id, "uploading", metrics={})
                 receipt = await app.drive.upload(task_id, paths, root)
             else:
-                parts = await self.prepare(task, paths, root or paths[0].parent)
+                parts = await self.prepare(app.db.task(task_id), paths, root or paths[0].parent)
                 receipt = await self.deliver_telegram(task_id, entity, parts)
             data = app.db.update(task_id, "cleanup_pending", receipt=receipt)["data"]
         await self.cleanup(task_id, data)
@@ -303,7 +372,7 @@ class Transfer:
         if not app.config.flag("KEEP_TEMP_FILES"):
             directory = self.staging(task_id)
             staged = [part for part in data.get("parts", [])
-                      if Path(part["path"]).is_relative_to(directory)]
+                      if "path" in part and Path(part["path"]).is_relative_to(directory)]
         cleaned = set(data.get("cleaned", []))
         pending = []
         for item in sources + staged:
@@ -370,12 +439,11 @@ class Transfer:
             if data.get("download_root") and str(root) != data["download_root"]:
                 raise UserError("The attachment directory changed.")
             app.db.update(task_id, "downloading", download_root=str(root))
-            space(app, root, item.file.size or 0)
             path = safe_path(root, root / name)
             partial = safe_path(root, root / ".incomplete")
             if partial.exists():
                 identity(partial)
-            with partial.open("wb" if partial.exists() else "xb") as stream:
+            with reservation(app, root, item.file.size or 0), partial.open("wb" if partial.exists() else "xb") as stream:
                 result = await app.telegram(app.client.download_media, item, file=stream)
                 received = stream.tell()
             if (result is not stream or received <= 0

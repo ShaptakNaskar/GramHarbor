@@ -159,6 +159,16 @@ def install(app):
 
     add = app.registry.add
     add("help", "core", "[CATEGORY | COMMAND]", "Explore categories or look up a command.", help_command)
+    async def drain(event, query):
+        if query in {"on", "off"}:
+            app.db.set("drain", query == "on")
+        elif query:
+            raise UserError("Use .drain on, .drain off or .drain.")
+        active = [key for key, worker in app.running.items() if not worker.done()]
+        mode = "on" if app.db.get("drain", False) else "off"
+        await app.reply(event, f"Drain {mode}. Running jobs ({len(active)}): " + ", ".join(active))
+
+    add("drain", "core", "[on|off]", "Control queue admission and list running jobs.", drain)
     add("about", "core", "", "Show instance information.", about)
     add("start", "core", "", "Open the welcome dashboard.", start)
     add("branding", "core", "", "Show the current branding and theme.", branding)
