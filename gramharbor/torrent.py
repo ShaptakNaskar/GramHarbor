@@ -4,10 +4,18 @@ import re
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from .config import UserError
-from .paths import public_url, safe_component
+from .paths import UnresolvedHost, public_url, safe_component
 
 
 OMITTED_FIELDS = {b"url-list", b"httpseeds", b"nodes"}
+
+
+async def tracker_resolves(url):
+    try:
+        await public_url(url, ("https", "http", "udp"))
+    except UnresolvedHost:
+        return False
+    return True
 
 
 async def magnet(value):
@@ -26,8 +34,7 @@ async def magnet(value):
     digest = digest.lower()
     clean = [("xt", f"urn:btih:{digest}")]
     for key, value in values:
-        if key == "tr":
-            await public_url(value, ("https", "http", "udp"))
+        if key == "tr" and await tracker_resolves(value):
             clean.append((key, value))
     return digest, "magnet:?" + urlencode(clean)
 
@@ -73,6 +80,40 @@ class Metainfo:
         return self.blob[stop + 1:self.index]
 
 
+def bencoded_string(value):
+    return str(len(value)).encode() + b":" + value
+
+
+async def tracker_fields(meta):
+    announce = meta.get(b"announce")
+    tiers = meta.get(b"announce-list", [])
+    if not isinstance(tiers, list) or any(not isinstance(tier, list) for tier in tiers):
+        raise ValueError
+    trackers = [announce] if b"announce" in meta else []
+    trackers.extend(tracker for tier in tiers for tracker in tier)
+    unique = dict.fromkeys(trackers)
+    unresolved = {tracker for tracker in unique if not await tracker_resolves(tracker.decode())}
+    if not unresolved:
+        return {}
+    if unresolved == unique.keys() and meta[b"info"].get(b"private") == 1:
+        raise UserError("None of the private torrent's trackers could be resolved.")
+
+    kept_tiers = [[tracker for tracker in tier if tracker not in unresolved] for tier in tiers]
+    kept_tiers = [tier for tier in kept_tiers if tier]
+    fields = {}
+    if announce in unresolved:
+        fields[b"announce"] = b""
+        if kept_tiers:
+            fields[b"announce"] = b"8:announce" + bencoded_string(kept_tiers[0][0])
+    if any(tracker in unresolved for tier in tiers for tracker in tier):
+        fields[b"announce-list"] = b""
+        if kept_tiers:
+            fields[b"announce-list"] = b"13:announce-listl" + b"".join(
+                b"l" + b"".join(map(bencoded_string, tier)) + b"e" for tier in kept_tiers
+            ) + b"e"
+    return fields
+
+
 async def torrent(blob):
     try:
         parser = Metainfo(blob)
@@ -89,15 +130,13 @@ async def torrent(blob):
             for path_key in (b"path", b"path.utf-8"):
                 for component in item.get(path_key, []):
                     safe_component(component.decode())
-        trackers = [meta[b"announce"]] if b"announce" in meta else []
-        trackers.extend(tracker for tier in meta.get(b"announce-list", []) for tracker in tier)
-        for tracker in set(trackers):
-            await public_url(tracker.decode(), ("https", "http", "udp"))
+        replacements = await tracker_fields(meta)
+        replacements.update(dict.fromkeys(OMITTED_FIELDS.intersection(meta), b""))
         digest = hashlib.sha1(parser.info, usedforsecurity=False).hexdigest()
-        if OMITTED_FIELDS.intersection(meta):
+        if replacements:
             # Keep the original bencoding of info to preserve the torrent hash.
-            blob = b"d" + b"".join(blob[start:end] for key, (start, end) in parser.fields.items()
-                                   if key not in OMITTED_FIELDS) + b"e"
+            blob = b"d" + b"".join(replacements[key] if key in replacements else blob[start:end]
+                                    for key, (start, end) in parser.fields.items()) + b"e"
         return digest, blob
     except (KeyError, IndexError, TypeError, AttributeError, ValueError):
         raise UserError("Invalid or unsupported v1 torrent metadata.") from None

@@ -9,6 +9,10 @@ import aiohttp
 from .config import UserError
 
 
+class UnresolvedHost(UserError):
+    """DNS lookup failed for a source URL."""
+
+
 def safe_path(root, value):
     root = Path(root)
     candidate = Path(value)
@@ -74,7 +78,7 @@ async def public_url(url, schemes=("http", "https")):
     try:
         await PublicResolver().resolve(parsed.hostname, port)
     except OSError:
-        raise UserError("The source hostname could not be resolved.") from None
+        raise UnresolvedHost("The source hostname could not be resolved.") from None
     return parsed
 
 
