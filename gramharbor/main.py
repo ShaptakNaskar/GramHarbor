@@ -1,0 +1,103 @@
+import argparse
+import asyncio
+import contextlib
+import logging
+import os
+import signal
+
+from telethon import TelegramClient, events
+
+from . import admin
+from .config import Config, UserError, private_path
+from .core import App
+from .db import Database
+
+
+@contextlib.contextmanager
+def session_lock(session):
+    session.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_path(session.parent)
+    lock_path = session.with_name(session.name + ".lock")
+    private_path(lock_path)
+    with lock_path.open("a+b") as lock:
+        try:
+            if os.name == "posix":
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            raise UserError("This session is already in use by GramHarbor.") from None
+        yield
+
+
+async def run(config, login=False, check=False):
+    os.umask(0o077)
+    state = config.state
+    session = config.session
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    api_id = config.integer("TELEGRAM_API_ID", 0, 1, 2**31 - 1)
+    api_hash = config.get("TELEGRAM_API_HASH")
+    if not api_hash:
+        raise UserError("Configure TELEGRAM_API_HASH in the private environment file.")
+    with session_lock(session):
+        client = TelegramClient(str(session), api_id, api_hash, flood_sleep_threshold=0,
+                                catch_up=False, raise_last_call_error=True)
+        db = None
+        workers = []
+        try:
+            if login:
+                await client.start()
+            else:
+                await client.connect()
+            account = await client.get_me()
+            if account is None or account.bot:
+                raise UserError("An authorized personal MTProto session is required. Run --login.")
+            if check or login:
+                print(f"Personal MTProto session authorized. Premium: {bool(account.premium)}.")
+                return
+            db = Database(state / "gramharbor.sqlite")
+            app = App(config, db, client, account.id)
+            admin.install(app)
+            client.add_event_handler(app.route, events.NewMessage())
+            for signum in (signal.SIGTERM, signal.SIGINT):
+                with contextlib.suppress(NotImplementedError):
+                    asyncio.get_running_loop().add_signal_handler(
+                        signum, lambda: asyncio.ensure_future(client.disconnect())
+                    )
+            workers = [asyncio.create_task(app.queue())]
+            logging.getLogger(__name__).info("service_ready")
+            await client.run_until_disconnected()
+        finally:
+            if db:
+                workers.extend(app.running.values())
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+            await client.disconnect()
+            if db:
+                db.connection.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="gramharbor")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--login", action="store_true", help="Authorize a personal account interactively")
+    mode.add_argument("--check", action="store_true", help="Check authorization without sending messages")
+    options = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logging.getLogger("telethon").setLevel(logging.CRITICAL)
+    try:
+        asyncio.run(run(Config.load(), options.login, options.check))
+    except KeyboardInterrupt:
+        pass
+    except UserError as error:
+        parser.exit(1, f"{error}\n")
+    except Exception as error:
+        parser.exit(1, f"Startup failed ({type(error).__name__}).\n")
+
+
+if __name__ == "__main__":
+    main()

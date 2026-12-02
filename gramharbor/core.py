@@ -1,0 +1,170 @@
+import asyncio
+import logging
+import shlex
+from dataclasses import dataclass
+
+from telethon.errors import FloodWaitError
+
+from .config import UserError
+
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class Command:
+    name: str
+    category: str
+    usage: str
+    description: str
+    handler: object
+    aliases: tuple = ()
+    available: object = None
+    permission: str = "owner"
+
+
+def parse(text, prefix):
+    if not text.startswith(prefix):
+        return None
+    name, _, remainder = text[len(prefix):].strip().partition(" ")
+    if not name or not name.isascii():
+        return None
+    return name.lower(), remainder.strip()
+
+
+def arguments(text):
+    try:
+        return shlex.split(text)
+    except ValueError:
+        raise UserError("Check the command's quotation marks.") from None
+
+
+def owner_message(event, owner, allowed):
+    return (event.out and event.sender_id == owner and not event.fwd_from
+            and not event.via_bot_id and event.chat_id in {owner, *allowed})
+
+
+class Registry:
+    def __init__(self):
+        self.commands = {}
+        self.index = {}
+
+    def add(self, name, category, usage, description, handler, aliases=(), available=None,
+            permission="owner"):
+        command = Command(name, category, usage, description, handler, aliases, available, permission)
+        for key in (name, *aliases):
+            if key in self.index:
+                raise ValueError(f"Duplicate command: {key}")
+            self.index[key] = command
+        self.commands[name] = command
+
+
+class App:
+    def __init__(self, config, db, client, owner):
+        self.config, self.db, self.client, self.owner = config, db, client, owner
+        self.registry = Registry()
+        self.workflows = {}
+        self.running = {}
+        self.automation = []
+        self.background = []
+        self.transport_lock = asyncio.Lock()
+        self.blocked_until = 0.0
+        self.owner_activity = []
+        self.started = asyncio.get_running_loop().time()
+
+    @property
+    def prefix(self):
+        return self.db.get("prefix", self.config.get("COMMAND_PREFIX", "."))
+
+    def enabled(self, category):
+        return self.db.get(f"plugin.{category}", True)
+
+    @property
+    def name(self):
+        return self.db.get("brand.name", self.config.get("INSTANCE_NAME", "GramHarbor"))
+
+    @property
+    def tagline(self):
+        return self.db.get("brand.tagline", self.config.get(
+            "INSTANCE_TAGLINE", "Your Telegram. Your cloud. Your rules."
+        ))
+
+    async def telegram(self, operation, *args, **kwargs):
+        loop = asyncio.get_running_loop()
+        while True:
+            async with self.transport_lock:
+                delay = self.blocked_until - loop.time()
+                if delay <= 0:
+                    try:
+                        return await operation(*args, **kwargs)
+                    except FloodWaitError as error:
+                        self.blocked_until = max(self.blocked_until, loop.time() + error.seconds + 1)
+                        if error.seconds > 60:
+                            raise
+                    delay = self.blocked_until - loop.time()
+            await asyncio.sleep(delay)
+
+    async def reply(self, event, text):
+        return await self.telegram(event.reply, text[:4000], parse_mode=None, link_preview=False)
+
+    async def route(self, event):
+        parsed = parse(event.raw_text or "", self.prefix)
+        owner = owner_message(event, self.owner, self.config.ids("OWNER_CHATS"))
+        try:
+            if parsed and (command := self.registry.index.get(parsed[0])):
+                is_player = command.permission == "player"
+                if not owner and (not is_player or not event.sender_id or event.fwd_from
+                                  or event.via_bot_id or event.out):
+                    return
+                if not self.db.claim(event.chat_id, event.id):
+                    return
+                if owner:
+                    await self.owner_action(event)
+                if not self.enabled(command.category) or (command.available and not command.available()):
+                    if owner:
+                        await self.reply(event, f"{command.name} is unavailable. Check help or setup.")
+                    return
+                await command.handler(event, parsed[1])
+                return
+            if owner:
+                await self.owner_action(event)
+            elif not event.out and not event.fwd_from and not event.via_bot_id:
+                for handler in self.automation:
+                    await handler(event)
+        except UserError as error:
+            await self.reply(event, str(error))
+        except Exception as error:
+            log.warning("event_error kind=%s", type(error).__name__)
+            if owner:
+                await self.reply(event, "Command failed. Check the service logs.")
+
+    async def owner_action(self, event):
+        for handler in self.owner_activity:
+            await handler(event)
+
+    async def work(self, task_id):
+        task = self.db.task(task_id)
+        try:
+            await self.workflows[task["kind"]](task_id)
+        except UserError as error:
+            self.db.update(task_id, "failed", error=str(error))
+        except Exception as error:
+            self.db.update(task_id, "failed", error=f"Operation failed ({type(error).__name__}).")
+            log.warning("task_error task=%s kind=%s", task_id, type(error).__name__)
+
+    async def queue(self):
+        while True:
+            for task_id, worker in list(self.running.items()):
+                if worker.done():
+                    self.running.pop(task_id)
+                    if not worker.cancelled():
+                        worker.result()
+            slots = self.db.get("concurrency", self.config.integer("CONCURRENCY", 2, 1, 8))
+            for task in self.db.tasks(active=True, limit=-1):
+                if len(self.running) >= slots:
+                    break
+                if task["status"] == "paused" or task["id"] in self.running:
+                    continue
+                if task["kind"] in self.workflows:
+                    self.running[task["id"]] = asyncio.create_task(self.work(task["id"]))
+            await asyncio.sleep(1)
