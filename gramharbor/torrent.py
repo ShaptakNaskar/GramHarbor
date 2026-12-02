@@ -7,6 +7,9 @@ from .config import UserError
 from .paths import public_url, safe_component
 
 
+OMITTED_FIELDS = {b"url-list", b"httpseeds", b"nodes"}
+
+
 async def magnet(value):
     parsed = urlsplit(value)
     if parsed.netloc or parsed.path:
@@ -32,6 +35,7 @@ async def magnet(value):
 class Metainfo:
     def __init__(self, blob):
         self.blob, self.index, self.info = blob, 0, b""
+        self.fields = {}
 
     def read(self, depth=0):
         if depth > 24 or self.index >= len(self.blob):
@@ -41,6 +45,7 @@ class Metainfo:
         if marker in (b"l", b"d"):
             values = [] if marker == b"l" else {}
             while self.blob[self.index:self.index + 1] != b"e":
+                field_start = self.index
                 item = self.read(depth + 1)
                 if marker == b"l":
                     values.append(item)
@@ -49,8 +54,10 @@ class Metainfo:
                     raise ValueError
                 start = self.index
                 values[item] = self.read(depth + 1)
-                if depth == 0 and item == b"info":
-                    self.info = self.blob[start:self.index]
+                if depth == 0:
+                    self.fields[item] = (field_start, self.index)
+                    if item == b"info":
+                        self.info = self.blob[start:self.index]
             self.index += 1
             return values
         if marker == b"i":
@@ -84,10 +91,13 @@ async def torrent(blob):
                     safe_component(component.decode())
         trackers = [meta[b"announce"]] if b"announce" in meta else []
         trackers.extend(tracker for tier in meta.get(b"announce-list", []) for tracker in tier)
-        if any(key in meta for key in (b"url-list", b"httpseeds", b"nodes")):
-            raise UserError("Torrent files with web seeds or explicit DHT nodes are unsupported.")
         for tracker in set(trackers):
             await public_url(tracker.decode(), ("https", "http", "udp"))
-        return hashlib.sha1(parser.info, usedforsecurity=False).hexdigest()
+        digest = hashlib.sha1(parser.info, usedforsecurity=False).hexdigest()
+        if OMITTED_FIELDS.intersection(meta):
+            # Keep the original bencoding of info to preserve the torrent hash.
+            blob = b"d" + b"".join(blob[start:end] for key, (start, end) in parser.fields.items()
+                                   if key not in OMITTED_FIELDS) + b"e"
+        return digest, blob
     except (KeyError, IndexError, TypeError, AttributeError, ValueError):
         raise UserError("Invalid or unsupported v1 torrent metadata.") from None

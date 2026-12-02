@@ -62,7 +62,7 @@ async def qbit(app):
     blob = encoded({b"info": {b"length": len(data), b"name": name.encode(),
                               b"piece length": 16384, b"private": 1,
                               b"pieces": hashlib.sha1(data, usedforsecurity=False).digest()}})
-    digest = await torrent(blob)
+    digest, blob = await torrent(blob)
     qbit = mount.to_container(root)
     tag = f"gh-{key}"
     app.db.update(key, "submitting", engine="qbit", engine_id=digest)

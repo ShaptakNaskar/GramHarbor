@@ -103,13 +103,15 @@ class Downloads:
 
     async def source(self, value, attachment=False):
         if attachment:
-            return "qbit", await torrent(value), value
+            digest, blob = await torrent(value)
+            return "qbit", digest, blob
         if value.startswith("magnet:"):
             digest, value = await magnet(value)
             return "qbit", digest, value
         value, blob = await probe(value, urlsplit(value).path.lower().endswith(".torrent"))
         if blob is not None:
-            return "qbit", await torrent(blob), blob
+            digest, blob = await torrent(blob)
+            return "qbit", digest, blob
         return "aria", uuid4().hex[:16], value
 
     async def inspect(self, task):
