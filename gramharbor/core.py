@@ -112,9 +112,16 @@ class App:
         owner = owner_message(event, self.owner, self.config.ids("OWNER_CHATS"))
         try:
             if parsed and (command := self.registry.index.get(parsed[0])):
-                is_player = command.permission == "player"
-                if not owner and (not is_player or not event.sender_id or event.fwd_from
-                                  or event.via_bot_id or event.out):
+                if command.permission in {"player", "game_owner"}:
+                    game_chat = event.is_private or (event.is_group
+                                                     and event.chat_id in self.config.ids("GAME_GROUPS"))
+                    if not game_chat or event.fwd_from or event.via_bot_id or not event.sender_id:
+                        return
+                    game_owner = event.out and event.sender_id == self.owner
+                    participant = not event.out and command.permission == "player"
+                    if not game_owner and not participant:
+                        return
+                elif not owner:
                     return
                 if not self.db.claim(event.chat_id, event.id):
                     return

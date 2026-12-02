@@ -8,7 +8,7 @@ import signal
 import aiohttp
 from telethon import TelegramClient, events
 
-from . import admin, automation, downloads, drive, files, fun, media, progress, settings, transfer
+from . import admin, automation, downloads, drive, files, fun, games, media, progress, settings, transfer
 from .branding import Branding
 from .config import Config, UserError, private_path
 from .core import App
@@ -76,6 +76,7 @@ async def run(config, login=False, check=False):
             settings.install(app)
             automation.install(app)
             fun.install(app)
+            games.install(app)
             client.add_event_handler(app.route, events.NewMessage())
             for signum in (signal.SIGTERM, signal.SIGINT):
                 with contextlib.suppress(NotImplementedError):
