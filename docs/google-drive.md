@@ -25,13 +25,16 @@ override Google's quotas or automated-traffic protections.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `DRIVE_CHUNK_MIB` | 128 | Power of two, 1–512 MiB |
+| `DRIVE_CHUNK_MIB` | 128 | Power of two, 1–512 MiB when chunked uploads are used |
+| `DRIVE_UPLOAD_CUTOFF` | 1000T | Rclone threshold for switching to chunked uploads; use 8M for its normal default |
 | `DRIVE_TPS_LIMIT` | 2 | HTTP transactions per second, 1–10 |
 | `DRIVE_TPS_BURST` | 2 | HTTP burst, 1–10 |
 | `DRIVE_RETRY_LIMIT` | 4 | Automatic retries after initial upload failure, 0–12 |
 | `DRIVE_RETRY_BASE_SECONDS` | 120 | Initial retry delay, 30–3600 seconds |
 | `DRIVE_RETRY_MAX_SECONDS` | 1800 | Maximum retry delay, up to 86400 seconds |
 | `DRIVE_TRANSFER_TIMEOUT_SECONDS` | 86400 | Timeout for one transfer, 60–604800 seconds |
+
+The default cutoff of 1000T selects Rclone's non-chunked upload path for ordinary known-size files. This resolved repeated HTTP 429 failures in one Oracle Cloud deployment. It is not a guaranteed remedy for Google rate limits, and does not provide persistent byte-level resumption. Set `DRIVE_UPLOAD_CUTOFF=8M` to restore normal Rclone chunked upload behavior. The chunk buffer setting applies only when the chunked path is used. Non-chunked uploads may need to restart from zero after interruption.
 
 Rclone handles a small number of low-level retries; GramHarbor schedules
 bounded exponential backoff with jitter for failed upload attempts. A

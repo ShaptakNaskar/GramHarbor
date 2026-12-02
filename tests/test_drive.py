@@ -55,6 +55,14 @@ def test_drive_defaults_and_invalid_chunk(tmp_path, db):
     assert flags[flags.index("--drive-chunk-size") + 1] == "128M"
     assert flags[flags.index("--tpslimit") + 1] == "2"
     assert flags[flags.index("--retries") + 1] == "1"
+    assert flags[flags.index("--drive-upload-cutoff") + 1] == "1000T"
+    drive.app.config.values["DRIVE_UPLOAD_CUTOFF"] = "8M"
+    flags = drive.flags()
+    assert flags[flags.index("--drive-upload-cutoff") + 1] == "8M"
+    drive.app.config.values["DRIVE_UPLOAD_CUTOFF"] = "--invalid"
+    with pytest.raises(UserError, match="UPLOAD_CUTOFF"):
+        drive.flags()
+    drive.app.config.values["DRIVE_UPLOAD_CUTOFF"] = "1000T"
     drive.app.config.values["DRIVE_CHUNK_MIB"] = "100"
     with pytest.raises(UserError, match="power of two"):
         drive.flags()

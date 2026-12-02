@@ -35,3 +35,7 @@ Upload progress uses active-object byte counters instead of cumulative retry
 traffic. Retry paths preserve the original owned root. Existing database
 schema version 1 remains supported. Live large-file validation is required on
 the deployment host; the new retry paths are covered by automated tests.
+
+### Rclone upload cutoff
+
+Adds configurable `DRIVE_UPLOAD_CUTOFF` (default `1000T`) to select the non-chunked transfer path for ordinary known-size files. A manual 8.608 GiB upload succeeded on the Oracle host using this flag; application-level live verification remains outstanding. Existing retry, verification and cleanup controls are retained.

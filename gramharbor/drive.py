@@ -82,7 +82,10 @@ class Drive:
         chunk = cfg.integer("DRIVE_CHUNK_MIB", 128, 1, 512)
         if chunk & (chunk - 1):
             raise UserError("DRIVE_CHUNK_MIB must be a power of two.")
-        return ("--drive-chunk-size", f"{chunk}M",
+        cutoff = cfg.get("DRIVE_UPLOAD_CUTOFF", "1000T")
+        if not re.fullmatch(r"[0-9]+(?:[KMGTP])?", cutoff, re.IGNORECASE):
+            raise UserError("DRIVE_UPLOAD_CUTOFF must be a size such as 8M or 1000T.")
+        return ("--drive-chunk-size", f"{chunk}M", "--drive-upload-cutoff", cutoff,
                 "--tpslimit", str(cfg.integer("DRIVE_TPS_LIMIT", 2, 1, 10)),
                 "--tpslimit-burst", str(cfg.integer("DRIVE_TPS_BURST", 2, 1, 10)),
                 "--transfers", "1", "--checkers", "2",
