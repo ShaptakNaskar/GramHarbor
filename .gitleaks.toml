@@ -1,0 +1,12 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "Settings display fallback literal"
+condition = "AND"
+regexTarget = "line"
+paths = ['''(?:^|[/\\])gramharbor[/\\]settings\.py$''']
+regexes = ['''^\s*rows = \[f"\{key\} = \{app\.db\.get\(key, 'environment/default'\)\}"\s*$''']

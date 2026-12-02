@@ -161,6 +161,7 @@ class Downloads:
                     raise UserError("Downloaded files could not be verified in the configured mount.")
                 if data.get("local_only"):
                     app.db.update(task_id, "completed", files=[str(path) for path in files],
+                                  file_sizes=[path.stat().st_size for path in files],
                                   kept=True, error=None)
                 else:
                     await app.transfer.finish(task_id, files, root)

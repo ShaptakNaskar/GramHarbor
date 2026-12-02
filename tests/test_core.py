@@ -39,7 +39,9 @@ def test_persistence_and_deduplication(tmp_path):
     db.set("brand.name", "Harbor _ *")
     db.connection.close()
     db = Database(file)
-    assert db.tasks(active=True)[0]["data"] == {"retain": False, "engine": "aria"}
+    data = db.tasks(active=True)[0]["data"]
+    assert data["retain"] is False and data["engine"] == "aria"
+    assert data["stage_seconds"]["queued"] >= 0
     assert db.get("brand.name") == "Harbor _ *"
     db.update(task["id"], "completed")
     assert db.tasks(active=True) == []

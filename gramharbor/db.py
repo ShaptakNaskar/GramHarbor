@@ -75,10 +75,21 @@ class Database:
 
     def update(self, task_id, status=None, **fields):
         task = self.task(task_id)
+        data = task["data"] | fields
+        now = time.time()
+        previous = task["status"]
+        if status and status != previous:
+            started = data.get("stage_started")
+            if started is None and previous == "queued":
+                started = task["created"]
+            if started is not None and previous not in FINAL:
+                durations = data.get("stage_seconds", {})
+                durations[previous] = durations.get(previous, 0) + max(0, now - started)
+                data["stage_seconds"] = durations
+            data["stage_started"] = now
         with self.connection:
             self.connection.execute("UPDATE tasks SET status=?,data=?,updated=? WHERE id=?",
-                                    (status or task["status"], json.dumps(task["data"] | fields),
-                                     time.time(), task_id))
+                                    (status or previous, json.dumps(data), now, task_id))
         return self.task(task_id)
 
     def tasks(self, active=False, limit=20, offset=0):

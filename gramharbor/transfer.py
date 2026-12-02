@@ -374,14 +374,18 @@ class Transfer:
             partial = safe_path(root, root / ".incomplete")
             if partial.exists():
                 identity(partial)
-            result = await app.telegram(app.client.download_media, item, file=str(partial))
-            if not result or Path(result) != partial or partial.stat().st_size != item.file.size:
+            with partial.open("wb" if partial.exists() else "xb") as stream:
+                result = await app.telegram(app.client.download_media, item, file=stream)
+                received = stream.tell()
+            if (result is not stream or received <= 0
+                    or (item.file.size is not None and received != item.file.size)):
                 raise UserError("Telegram attachment size could not be verified.")
             partial.replace(path)
             paths = [path]
             app.db.update(task_id, files=[str(path)])
         if data.get("local_only"):
-            app.db.update(task_id, "completed", kept=True, error=None)
+            app.db.update(task_id, "completed", kept=True, error=None,
+                          file_sizes=[path.stat().st_size for path in paths])
         else:
             await self.finish(task_id, paths, root)
 

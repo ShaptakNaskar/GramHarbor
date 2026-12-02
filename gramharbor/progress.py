@@ -1,4 +1,6 @@
 import asyncio
+import re
+import shutil
 import time
 from pathlib import Path
 
@@ -30,6 +32,9 @@ def render(app, task):
     lines = [f"{app.name} · {engine}", f"{task['id']} · {status.replace('_', ' ').title()}"]
     if source:
         lines.append(source)
+    file_sizes = data.get("file_sizes") or [item["stamp"][2] for item in data.get("sources", [])]
+    if file_sizes:
+        lines.append(f"{len(file_sizes)} output file(s) · {size(sum(file_sizes))}")
     if status not in FINAL:
         current, total, rate = (metrics.get(key, 0) for key in ("current", "total", "rate"))
         if total:
@@ -63,6 +68,19 @@ def render(app, task):
         lines.append(data["retention_note"])
     if data.get("reclaimed"):
         lines.append("Reclaimed " + size(data["reclaimed"]))
+    for key, label in (("downloading", "Download"), ("uploading", "Upload")):
+        seconds = data.get("stage_seconds", {}).get(key, 0)
+        if seconds >= 1:
+            mean = ""
+            if file_sizes:
+                delivered = sum(part["stamp"][2] for part in data.get("parts", []))
+                count = delivered if key == "uploading" and delivered else sum(file_sizes)
+                mean = f" · average {size(count / seconds)}/s"
+            lines.append(f"{label} stage {elapsed(seconds)}{mean}")
+    try:
+        lines.append("Storage free " + size(shutil.disk_usage(app.config.state).free))
+    except OSError:
+        pass
     if status not in FINAL:
         lines.append(f"{app.prefix}cancel {task['id']}")
     return "\n".join(lines)[:3900]
@@ -97,9 +115,11 @@ async def monitor(app):
 
 def install(app):
     async def status(event, query):
-        if query and not query.isdecimal():
+        if re.fullmatch("[a-f0-9]{12}", query):
             await app.reply(event, render(app, app.db.task(query)))
             return
+        if query and (not query.isascii() or not query.isdecimal() or len(query) > 5):
+            raise UserError("Enter a task ID or page number.")
         page = int(query or "1")
         if not 1 <= page <= 10000:
             raise UserError("Page must be between 1 and 10000.")
