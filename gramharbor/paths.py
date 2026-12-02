@@ -107,6 +107,7 @@ class Mount:
 def safe_component(name):
     if (not name or name in {".", ".."} or re.search(r'[\\/:*?"<>|\x00-\x1f]', name)
             or name.endswith((" ", ".")) or PurePosixPath(name).name != name
-            or Path(name).is_reserved()):
+            or re.fullmatch(r"(?i:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])",
+                            name.split(".", 1)[0].rstrip())):
         raise UserError("Input contains an unsafe file name.")
     return name

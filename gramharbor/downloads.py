@@ -269,4 +269,5 @@ def install(app, http):
                 lines.append(engine.label + " unavailable")
         await app.reply(event, "\n".join(lines) or "No configured engines.")
 
-    add("downloads", "downloads", "", "List engine health and read-only external jobs.", external)
+    add("downloads", "downloads", "", "List engine health and read-only external jobs.", external,
+        ("services",))

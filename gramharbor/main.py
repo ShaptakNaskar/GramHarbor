@@ -8,7 +8,8 @@ import signal
 import aiohttp
 from telethon import TelegramClient, events
 
-from . import admin, downloads, drive, media, progress, transfer
+from . import admin, downloads, drive, files, media, progress, settings, transfer
+from .branding import Branding
 from .config import Config, UserError, private_path
 from .core import App
 from .db import Database
@@ -62,6 +63,7 @@ async def run(config, login=False, check=False):
                 return
             db = Database(state / "gramharbor.sqlite")
             app = App(config, db, client, account.id)
+            app.branding = Branding(app)
             admin.install(app)
             http = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True),
                                          timeout=aiohttp.ClientTimeout(total=20))
@@ -70,6 +72,8 @@ async def run(config, login=False, check=False):
             drive.install(app)
             media.install(app)
             progress.install(app)
+            files.install(app)
+            settings.install(app)
             client.add_event_handler(app.route, events.NewMessage())
             for signum in (signal.SIGTERM, signal.SIGINT):
                 with contextlib.suppress(NotImplementedError):
