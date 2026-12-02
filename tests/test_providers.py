@@ -1,5 +1,6 @@
 import io
 import json
+import sqlite3
 import zipfile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -306,3 +307,65 @@ async def test_content_is_fetched_only_for_valid_multiplayer_invites(tmp_path):
         assert "Choose one?" not in event.reply.await_args.args[0]
     finally:
         db.connection.close()
+
+def test_recycle_oldest_only_after_cooldown(cache, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr("gramharbor.providers.cache.time.time", lambda: clock[0])
+    cache.put([Content("word", "scowl", "beacon"), Content("word", "scowl", "lantern")])
+    first = cache.take("scowl", "word")
+    clock[0] = 110
+    second = cache.take("scowl", "word")
+    assert first != second
+    assert cache.remaining("scowl", "word") == 0
+    assert cache.take("scowl", "word", repeat_after=20) is None
+    clock[0] = 130
+    assert cache.take("scowl", "word", repeat_after=20) == first
+
+
+def test_content_cache_v1_migrates_seen_rows(tmp_path):
+    path = tmp_path / "old.sqlite"
+    fixture = Content("word", "scowl", "beacon")
+    old = sqlite3.connect(path)
+    old.executescript("CREATE TABLE content_seen (kind TEXT, fingerprint TEXT, "
+                      "PRIMARY KEY(kind, fingerprint)); PRAGMA user_version=1;")
+    with old:
+        old.execute("INSERT INTO content_seen VALUES (?,?)", (fixture.kind, fixture.fingerprint))
+    old.close()
+    store = Cache(path)
+    try:
+        store.put([fixture])
+        assert store.db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert store.take("scowl", "word") is None
+        assert store.take("scowl", "word", repeat_after=3600) is None
+    finally:
+        store.close()
+
+
+def test_wordnet_labels_cached_words(cache):
+    from gramharbor.providers.words import wordnet_categories
+
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as zipped:
+        zipped.writestr("wordnet/data.noun",
+                         "00000001 05 n 01 sparrow 0 000 | bird\n"
+                         "00000002 13 n 01 apple 0 000 | fruit\n")
+    labels = wordnet_categories(data.getvalue())
+    cache.put([Content("word", "scowl", "sparrow", difficulty="medium"),
+               Content("word", "scowl", "apple", difficulty="medium")])
+    cache.label_words(labels)
+    assert cache.remaining("scowl", "word", "animals", "medium") == 1
+    assert cache.take("scowl", "word", "food").text == "apple"
+
+
+@pytest.mark.asyncio
+async def test_prefetch_preserves_unseen_questions(tmp_path):
+    manager = Manager(Config({"STATE_DIR": str(tmp_path)}), None)
+    try:
+        manager.opentdb.fetch = AsyncMock(return_value=[
+            Content("trivia", "opentdb", "Question?", ("A", "B", "C", "D")),
+        ])
+        await manager.prefetch_once()
+        assert manager.cache.remaining("opentdb", "trivia") == 1
+        manager.opentdb.fetch.assert_awaited_once()
+    finally:
+        manager.cache.close()

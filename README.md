@@ -1,5 +1,7 @@
 # GramHarbor
 
+![GramHarbor — Your Telegram. Your cloud. Your rules.](GramHarbor_%20Your%20Cloud%20Harbor.png)
+
 GramHarbor is a self-hosted Telegram userbot for cloud transfers, media downloads, file management, automation, and two-player games. It runs as a personal Telegram account through MTProto and works with an existing Aria2 or qBittorrent installation.
 
 ## Get started

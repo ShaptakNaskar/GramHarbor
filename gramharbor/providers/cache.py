@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS content_item (
 );
 CREATE INDEX IF NOT EXISTS content_filters ON content_item(source, kind, category, difficulty);
 CREATE TABLE IF NOT EXISTS content_seen (
-    kind TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(kind, fingerprint)
+    kind TEXT NOT NULL, fingerprint TEXT NOT NULL, seen_at REAL NOT NULL, PRIMARY KEY(kind, fingerprint)
 );
 CREATE TABLE IF NOT EXISTS provider_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS provider_rate (source TEXT PRIMARY KEY, next_at REAL NOT NULL);
@@ -32,11 +32,17 @@ class Cache:
             private_path(path.with_name(path.name + suffix))
         self.db = sqlite3.connect(path, timeout=5)
         self.db.execute("PRAGMA journal_mode=WAL")
-        version = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in {0, 1}:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            version = self.db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 1:
+                self.db.execute("ALTER TABLE content_seen ADD COLUMN seen_at REAL NOT NULL DEFAULT 0")
+                self.db.execute("UPDATE content_seen SET seen_at=?", (time.time(),))
+                self.db.execute("PRAGMA user_version=2")
+        if version not in {0, 1, 2}:
             self.db.close()
             raise UserError("Content cache version is unsupported.")
-        self.db.executescript(SCHEMA + "PRAGMA user_version=1;")
+        self.db.executescript("BEGIN IMMEDIATE;" + SCHEMA + "PRAGMA user_version=2;COMMIT;")
 
     def close(self):
         self.db.close()
@@ -80,11 +86,14 @@ class Cache:
 
     def mark(self, item):
         with self.db:
-            return bool(self.db.execute("INSERT OR IGNORE INTO content_seen VALUES (?,?)",
-                                        (item.kind, item.fingerprint)).rowcount)
+            return bool(self.db.execute(
+                "INSERT OR IGNORE INTO content_seen VALUES (?,?,?)",
+                (item.kind, item.fingerprint, time.time()),
+            ).rowcount)
 
-    def take(self, source, kind, category="", difficulty=""):
-        where = ["i.source=?", "i.kind=?", "s.fingerprint IS NULL"]
+    @staticmethod
+    def filters(source, kind, category="", difficulty=""):
+        where = ["i.source=?", "i.kind=?"]
         args = [source, kind]
         if category:
             where.append("i.category=?")
@@ -92,15 +101,27 @@ class Cache:
         if difficulty:
             where.append("i.difficulty=?")
             args.append(difficulty)
+        return where, args
+
+    def take(self, source, kind, category="", difficulty="", *, repeat_after=None):
+        where, args = self.filters(source, kind, category, difficulty)
+        if repeat_after is None:
+            where.append("s.fingerprint IS NULL")
+            order = "random()"
+        else:
+            where.extend(["s.fingerprint IS NOT NULL", "s.seen_at<=?"])
+            args.append(time.time() - repeat_after)
+            order = "s.seen_at ASC, random()"
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             row = self.db.execute(
                 "SELECT i.fingerprint, i.body FROM content_item i LEFT JOIN content_seen s "
                 "ON i.kind=s.kind AND i.fingerprint=s.fingerprint WHERE " + " AND ".join(where)
-                + " ORDER BY random() LIMIT 1", args
+                + " ORDER BY " + order + " LIMIT 1", args
             ).fetchone()
             if row:
-                self.db.execute("INSERT INTO content_seen VALUES (?,?)", (kind, row[0]))
+                self.db.execute("INSERT OR REPLACE INTO content_seen VALUES (?,?,?)",
+                                (kind, row[0], time.time()))
                 data = json.loads(row[1])
                 data["values"] = tuple(data["values"])
                 return Content(**data)
@@ -108,6 +129,32 @@ class Cache:
 
     def count(self, source):
         return self.db.execute("SELECT COUNT(*) FROM content_item WHERE source=?", (source,)).fetchone()[0]
+
+    def remaining(self, source, kind, category="", difficulty=""):
+        where, args = self.filters(source, kind, category, difficulty)
+        return self.db.execute(
+            "SELECT COUNT(*) FROM content_item i LEFT JOIN content_seen s "
+            "ON i.kind=s.kind AND i.fingerprint=s.fingerprint WHERE "
+            + " AND ".join(where + ["s.fingerprint IS NULL"]), args,
+        ).fetchone()[0]
+
+    def label_words(self, labels):
+        with self.db:
+            rows = self.db.execute(
+                "SELECT fingerprint, body FROM content_item WHERE source='scowl' AND kind='word'"
+            ).fetchall()
+            for fingerprint, body in rows:
+                data = json.loads(body)
+                category = labels.get(data["text"], "")
+                if category:
+                    data["category"] = category
+                    if "WordNet" not in data["credit"]:
+                        data["credit"] += " · WordNet 3.0, Princeton University"
+                    self.db.execute(
+                        "UPDATE content_item SET category=?, body=? "
+                        "WHERE source='scowl' AND kind='word' AND fingerprint=?",
+                        (category, json.dumps(data, ensure_ascii=False), fingerprint),
+                    )
 
     def lookup(self, source, query):
         row = self.db.execute(

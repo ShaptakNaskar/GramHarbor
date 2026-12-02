@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import io
 import re
@@ -73,3 +74,43 @@ async def random_words(http, difficulty, safety):
                     credit="Random Word API · RazorSh4rk", cacheable=False)
             for value in rows[:5] if (entry := word(value))
             and low <= len(entry) <= high and safety.permits(entry)]
+
+
+# WordNet noun lexicographer categories, downloaded separately from the word pool.
+WORDNET_URL = "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/corpora/wordnet.zip"
+WORDNET_SHA = "cbda5ea6eef7f36a97a43d4a75f85e07fccbb4f23657d27b4ccbc93e2646ab59"
+WORD_CATEGORIES = {
+    "animals": {"05"}, "food": {"13"}, "nature": {"17", "20"},
+    "geography": {"15"}, "objects": {"06"}, "people": {"18"},
+    "science": {"09", "27"}, "body": {"08"},
+}
+
+
+def wordnet_categories(data):
+    labels = {}
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for line in archive.read("wordnet/data.noun").decode("utf-8").splitlines():
+            if not line or line[0].isspace():
+                continue
+            fields = line.split("|", 1)[0].split()
+            if len(fields) < 5:
+                continue
+            category = next((name for name, codes in WORD_CATEGORIES.items()
+                             if fields[1] in codes), None)
+            if not category:
+                continue
+            count = int(fields[3], 16)
+            if len(fields) < 4 + 2 * count:
+                continue
+            for index in range(count):
+                term = word(fields[4 + index * 2].lower())
+                if term:
+                    labels.setdefault(term, category)
+    return labels
+
+
+async def load_word_categories(http):
+    data = await http.get("wordnet", WORDNET_URL, as_json=False, maximum=12 * 1024**2)
+    if not data or hashlib.sha256(data).hexdigest() != WORDNET_SHA:
+        raise ProviderError("WordNet checksum did not match.")
+    return await asyncio.to_thread(wordnet_categories, data)

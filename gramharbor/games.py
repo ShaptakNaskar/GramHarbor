@@ -9,7 +9,7 @@ from uuid import uuid4
 from telethon.tl.types import User
 
 from .config import UserError
-from .ui import code, italic, join, lines, paragraphs, pre, quote, shorten
+from .ui import code, italic, join, lines, paragraphs, pre, quote, shorten, wire
 
 
 KINDS = {"ttt": "Tic-tac-toe", "connect4": "Connect Four", "rps": "Rock-paper-scissors",
@@ -32,7 +32,7 @@ def new_game(kind, chat, owner, opponent, ttl, puzzle=None):
     elif kind == "connect4":
         game["board"] = "." * 42
     elif kind == "rps":
-        game.update(commits={}, choices={})
+        game.update(commits={}, choices={}, rps_mode="simple")
     elif kind in {"hangman", "wordguess"}:
         game.update(answer=puzzle["word"], guesses=[], misses=0)
     elif kind == "numberguess":
@@ -55,7 +55,8 @@ def finish(game, player=None, reason="finished"):
 
 
 def answer_key(value):
-    return " ".join(unicodedata.normalize("NFKC", value).casefold().replace("’", "'").split())
+    value = unicodedata.normalize("NFKC", value).casefold().replace("’", "'")
+    return " ".join(value.split()).strip(" .!?")
 
 
 def has_line(board, index, width, height, target):
@@ -76,9 +77,25 @@ def has_line(board, index, width, height, target):
 def rps_move(game, player, guess):
     args = guess.split()
     key = str(player)
+    if game.get("rps_pending"):
+        raise UserError("The host commitment is awaiting publication. Try again shortly.")
+    if game.get("rps_mode") == "simple" and len(args) == 1 and args[0] in {"rock", "paper", "scissors"}:
+        if player != game["players"][1] or not game.get("owner_choice"):
+            raise UserError("The host must lock a choice in Saved Messages first.")
+        first = game["players"][0]
+        a, salt = game["owner_choice"], game["owner_salt"]
+        b = args[0]
+        wins_against = {"rock": "scissors", "paper": "rock", "scissors": "paper"}
+        winner = None if a == b else first if wins_against[a] == b else player
+        game["proof"] = f"{a} / {salt}"
+        finish(game, winner, f"{a} vs {b}")
+        return "Both choices recorded."
     if len(args) == 2 and args[0] == "commit" and re.fullmatch(r"[a-f0-9]{64}", args[1]):
         if key in game["commits"]:
             raise UserError("Your commitment is already locked.")
+        if game.get("owner_choice"):
+            raise UserError("This game already uses the simple choice mode.")
+        game["rps_mode"] = "commit"
         game["commits"][key] = args[1]
         return "Commitment recorded."
     if (len(args) == 3 and args[0] == "reveal" and args[1] in {"rock", "paper", "scissors"}
@@ -211,7 +228,18 @@ def render(game, ui, notice=""):
             details.append(ui.row("Answer", game["answer"]))
         elif kind == "trivia":
             details.append(ui.row("Answer", game["answer"][0]))
+        if game.get("proof"):
+            details.extend([ui.row("Host commitment", game["commits"][str(game["players"][0])]),
+                            ui.row("Host reveal", game["proof"])])
         activity = lines(result, *details)
+    elif kind == "rps" and game.get("rps_mode") == "simple":
+        if game.get("owner_choice") and not game.get("rps_pending"):
+            activity = lines(ui.status("active", "Host choice locked"),
+                             ui.row("Commitment", game["commits"][str(game["players"][0])]),
+                             ui.command("move", f"{key} rock|paper|scissors"))
+        else:
+            activity = lines(ui.status("queued", "Waiting for host to lock a choice privately"),
+                             italic("Host: use the rpspick command in Saved Messages."))
     elif kind == "rps":
         step = "reveal CHOICE SALT" if len(game["commits"]) == 2 else "commit HASH"
         activity = lines(
@@ -315,6 +343,8 @@ def install(app, puzzle_for=None):
         game = lookup(event, key)
         if not game:
             return
+        if key in picking:
+            raise UserError("The host choice is being locked. Try again shortly.")
         if game["status"] == "done":
             await app.reply(event, render(game, app.ui))
             return
@@ -332,6 +362,45 @@ def install(app, puzzle_for=None):
         save(game)
         await app.reply(event, render(game, app.ui))
 
+    picking = set()
+
+    async def private_pick(event, query):
+        if event.chat_id != app.owner:
+            raise UserError("Lock your choice in Saved Messages only.")
+        key, _, choice = query.partition(" ")
+        choice = choice.strip().casefold()
+        if not re.fullmatch("[a-f0-9]{8}", key) or choice not in {"rock", "paper", "scissors"}:
+            raise UserError("Use rpspick ID rock, paper or scissors.")
+        game = app.db.get("game." + key)
+        if (not game or game["kind"] != "rps" or game["players"][0] != app.owner
+                or game["status"] != "active" or game["until"] < time.time()
+                or game.get("rps_mode") != "simple" or key in picking
+                or (game["commits"] and not game.get("rps_pending"))):
+            raise UserError("This game cannot accept a private choice.")
+        if game.get("rps_pending"):
+            if game["owner_choice"] != choice:
+                raise UserError("Retry publishing the original choice to keep the same commitment.")
+        else:
+            salt = secrets.token_urlsafe(24)
+            game.update(owner_choice=choice, owner_salt=salt, rps_pending=True)
+            game["commits"][str(app.owner)] = commitment(key, choice, salt)
+            save(game)
+        # A failed or interrupted send can retry the original public commitment.
+        content, mode = wire(render(game | {"rps_pending": False}, app.ui))
+        picking.add(key)
+        try:
+            await app.telegram(app.client.send_message, game["chat"], content,
+                               parse_mode=mode, link_preview=False)
+            current = app.db.get("game." + key)
+            if (current["status"] != "active" or current["until"] < time.time()
+                    or current["commits"] != game["commits"] or not current.get("rps_pending")):
+                raise UserError("The game changed before the choice was locked.")
+            current.update(rps_pending=False, until=time.time() + current["ttl"])
+            save(current)
+        finally:
+            picking.discard(key)
+        await app.reply(event, "Choice locked. Your opponent can now play.")
+
     async def listing(event, _):
         ui = app.ui
         await app.reply(event, paragraphs(
@@ -340,7 +409,8 @@ def install(app, puzzle_for=None):
             lines(*(ui.command_row(kind, name) for kind, name in KINDS.items())),
             ui.section("Game controls", lines(ui.command("gameaccept", "ID"),
                                              ui.command("move", "ID GUESS"), ui.command("resign", "ID"))),
-            italic("Rock-paper-scissors uses SHA-256 of ID:choice:salt. Commit before either reveal."),
+            italic("Rock-paper-scissors: host locks a choice privately, then the guest plays. "
+                   "The host commitment is revealed at the end."),
         ))
 
     async def scoreboard(event, _):
@@ -364,9 +434,10 @@ def install(app, puzzle_for=None):
         async def begin(event, query, kind=kind):
             await challenge(event, query, kind)
         filters = ("[CATEGORY] [DIFFICULTY] " if kind == "trivia" else
-                   "[DIFFICULTY] " if kind in PUZZLE_GAMES else "")
+                   "[CATEGORY] [DIFFICULTY] " if kind in PUZZLE_GAMES else "")
         add(kind, "games", filters + "(reply to player)", "Invite a second player.", begin,
             permission="game_owner")
+    add("rpspick", "games", "ID CHOICE", "Lock your RPS choice in Saved Messages.", private_pick)
     add("games", "games", "", "Show two-player games and controls.", listing, permission="game_owner")
     add("scoreboard", "games", "", "Show wins from recent games in this chat.", scoreboard,
         permission="game_owner")

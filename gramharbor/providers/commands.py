@@ -4,6 +4,7 @@ from .dictionary import word_query
 from .jokes import category_for
 from .manager import SOURCES
 from .trivia import CATEGORIES, DIFFICULTIES, filters
+from .words import WORD_CATEGORIES
 
 
 async def game_content(manager, kind, query):
@@ -17,13 +18,20 @@ async def game_content(manager, kind, query):
             raise UserError("No fresh trivia matches these filters. Try another category or difficulty.")
         return {"prompt": item.text, "choices": item.values, "category": item.category,
                 "difficulty": item.difficulty, "credit": item.credit}
-    difficulty = query.strip().casefold() or "medium"
-    if difficulty not in DIFFICULTIES:
-        raise UserError("Choose easy, medium or hard.")
-    item = await manager.pick("word", difficulty=difficulty)
+    category = difficulty = ""
+    for token in query.casefold().split():
+        if token in DIFFICULTIES and not difficulty:
+            difficulty = token
+        elif token in WORD_CATEGORIES and not category:
+            category = token
+        else:
+            raise UserError("Choose a category and/or easy, medium or hard. Categories: "
+                            + ", ".join(WORD_CATEGORIES))
+    item = await manager.pick("word", category, difficulty or "medium")
     if not item:
         raise UserError("No fresh game words available. Check provider status or prepare the offline datasets.")
-    return {"word": item.text, "difficulty": item.difficulty, "credit": item.credit}
+    return {"word": item.text, "difficulty": item.difficulty, "category": item.category,
+            "credit": item.credit}
 
 
 def install(app):
@@ -89,7 +97,8 @@ def install(app):
             else:
                 detail = manager.last.get(name, "Enabled")
                 if count := manager.cache.count(name):
-                    detail += f" · {count:,} cached"
+                    detail += (f" · {count:,} cached · "
+                               f"{manager.cache.remaining(name, SOURCES[name][1]):,} unseen")
                 if (wait := manager.cache.delay(name)) > 1:
                     detail += f" · wait {wait:.0f}s"
             rows.append(ui.row(label, detail))
@@ -106,5 +115,13 @@ def install(app):
         async def handler(event, query, kind=kind):
             await lookup(event, query, kind)
         add(kind, "utilities", "WORD", description, handler)
+    async def categories(event, _):
+        await app.reply(event, paragraphs(app.ui.heading("Game categories"),
+            app.ui.row("Trivia", ", ".join(CATEGORIES)),
+            app.ui.row("Word games", ", ".join(WORD_CATEGORIES)),
+            app.ui.row("Difficulty", "easy, medium, hard")))
+
+    add("gamecategories", "games", "", "Show game categories and difficulties.", categories,
+        permission="game_owner")
     add("providers", "utilities", "", "List enabled content providers in selection order.", providers)
     add("providerstatus", "utilities", "", "Show recent content provider status and cache counts.", status)

@@ -84,6 +84,7 @@ async def run(config, login=False, check=False):
             automation.install(app)
             fun.install(app)
             content_commands.install(app)
+            app.background.append(content.background)
 
             async def puzzle_for(kind, query):
                 return await content_commands.game_content(content, kind, query)

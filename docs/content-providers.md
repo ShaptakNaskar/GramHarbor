@@ -25,7 +25,7 @@ python -m gramharbor.main --prepare-content
 
 For Docker, run `docker compose run --rm --no-deps gramharbor --prepare-content` using the same mounted state and environment. Dataset import also runs on demand while online. The word pool combines lowercase SCOWL/ESDB entries with English FrequencyWords ranks. Easy words have 4–6 letters and a high frequency rank. Medium uses 5–9 letters and the next range of common words. Hard uses 7–14 letters with a lower frequency or greater length. By default, a game with no explicit word difficulty uses `medium`.
 
-Set `CONTENT_OFFLINE=true` to use only locally available content. Offline play includes unused SCOWL words and trivia matching the exact requested filters in the cache. Collected jokes and country facts have independent downloaded fallback pools. Previously cached, source-licensed definitions and their synonyms or antonyms remain available until expiry. New definitions and rhymes require an available online provider. A pool with no unseen matches returns a message asking for a different filter or provider.
+Set `CONTENT_OFFLINE=true` to use only locally available content. Offline play includes unused SCOWL words and trivia matching the exact requested filters in the cache. Collected jokes and country facts have independent downloaded fallback pools. Previously cached, source-licensed definitions and their synonyms or antonyms remain available until expiry. New definitions and rhymes require an available online provider. If no fresh content is available, cached items become eligible again after the configurable repeat cooldown (default 168 hours). The least recently used eligible item is selected. If nothing qualifies, try another filter.
 
 The cache stores fingerprints across providers and restarts so equivalent content can be skipped. Open Trivia DB calls allow at least 5.2 seconds after each completed request, including token requests and resets, and fetch at most 50 questions at once. Treat installations behind the same public IP as sharing the upstream limit. The provider's rate limit triggers a cooldown. Other providers use bounded requests and honor retry delays. The app validates response shape, decodes entities, rejects unexpected markup, and applies a lexical content filter. JokeAPI also receives safe mode and all documented content flags. External items can still contain inaccurate or questionable material.
 
@@ -64,3 +64,17 @@ GramHarbor's MIT license covers its software. Runtime content keeps its source l
 | LDNOOBW English filter | The pinned list is **CC BY 4.0**. It is downloaded to improve lexical filtering of words and other returned content. [Filter and license](https://github.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words) |
 
 Lookups send the requested word to selected services. Trivia, joke and word-game providers receive only the requested topic or difficulty. Game chat IDs, participant details and Telegram credentials stay in GramHarbor.
+
+## Categories and replenishment
+
+Use `.hangman animals hard`, `.wordguess food`, or `.gamecategories`. The word pool is enriched using a checksum-verified WordNet 3.0 archive downloaded on demand or by `--prepare-content`. Categories are animals, food, nature, geography, objects, people, science and body. Categories are based on WordNet noun senses; ambiguous words use the first matching sense.
+
+- `CONTENT_REPEAT_HOURS=168`: minimum interval before exhausted cached content may repeat.
+- `CONTENT_TRIVIA_PREFETCH_TARGET=12`: desired unseen question count per pool; zero disables prefetch.
+- `CONTENT_TRIVIA_PREFETCH_INTERVAL=60`: seconds between background replenishment checks.
+
+The background worker rotates through trivia categories and difficulties without marking prefetched questions as seen. It respects the existing provider rate limiter and offline mode. The provider dashboard reports unseen cached entries.
+
+WordNet 3.0 Copyright 2006 by Princeton University. The dataset is downloaded at runtime; see the full [WordNet license](https://wordnet.princeton.edu/license-and-commercial-use). The original dataset license and notices apply to derived category data.
+
+For rock-paper-scissors, the host sends `.rpspick ID rock` privately in Saved Messages after the invitation is accepted. The opponent can then use `.move ID paper` in the game chat. The host's commitment and reveal allow verification using SHA-256 of `ID:choice:salt`. Existing commit/reveal games remain supported. This does not protect against a malicious host modifying the application itself.

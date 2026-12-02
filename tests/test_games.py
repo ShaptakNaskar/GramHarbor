@@ -1,9 +1,12 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
-from gramharbor.config import UserError
-from gramharbor.games import commitment, new_game, play, render, scoped
+from gramharbor.config import Config, UserError
+from gramharbor.core import App
+from gramharbor.db import Database
+from gramharbor.games import commitment, install, new_game, play, render, scoped
 from gramharbor.ui import Presentation
 
 
@@ -66,3 +69,45 @@ def test_guessing_games():
     assert game["low"] == 13
     play(game, 2, "15")
     assert game["winner"] == 2
+
+def test_simple_rps_only_guest_can_play_after_host_commit():
+    game = active("rps")
+    with pytest.raises(UserError):
+        play(game, 2, "scissors")
+    salt = "abcdefghijklmnop"
+    game.update(owner_choice="rock", owner_salt=salt)
+    game["commits"]["1"] = commitment(game["id"], "rock", salt)
+    with pytest.raises(UserError):
+        play(game, 1, "paper")
+    play(game, 2, "scissors")
+    assert game["winner"] == 1
+    assert salt in render(game, Presentation()).plain
+
+
+@pytest.mark.asyncio
+async def test_rps_retries_the_same_public_commitment_after_send_failure(tmp_path):
+    db = Database(tmp_path / "games.sqlite")
+    try:
+        send = AsyncMock(side_effect=[OSError("interrupted"), None])
+        app = App(Config({}), db, SimpleNamespace(send_message=send), 1)
+        install(app)
+        game = active("rps")
+        key = "game." + game["id"]
+        db.set(key, game)
+        event = SimpleNamespace(chat_id=1, reply=AsyncMock())
+        command = app.registry.commands["rpspick"].handler
+        with pytest.raises(OSError):
+            await command(event, game["id"] + " rock")
+        pending = db.get(key)
+        assert pending["rps_pending"]
+        with pytest.raises(UserError):
+            play(pending, 2, "scissors")
+        with pytest.raises(UserError):
+            await command(event, game["id"] + " paper")
+        await command(event, game["id"] + " rock")
+        locked = db.get(key)
+        assert not locked["rps_pending"] and locked["commits"] == pending["commits"]
+        assert send.await_args_list[0].args == send.await_args_list[1].args
+        assert pending["owner_salt"] not in send.await_args.args[1]
+    finally:
+        db.connection.close()
