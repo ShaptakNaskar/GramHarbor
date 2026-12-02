@@ -8,7 +8,7 @@ import signal
 import aiohttp
 from telethon import TelegramClient, events
 
-from . import admin, downloads
+from . import admin, downloads, progress, transfer
 from .config import Config, UserError, private_path
 from .core import App
 from .db import Database
@@ -66,13 +66,16 @@ async def run(config, login=False, check=False):
             http = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True),
                                          timeout=aiohttp.ClientTimeout(total=20))
             downloads.install(app, http)
+            transfer.install(app)
+            progress.install(app)
             client.add_event_handler(app.route, events.NewMessage())
             for signum in (signal.SIGTERM, signal.SIGINT):
                 with contextlib.suppress(NotImplementedError):
                     asyncio.get_running_loop().add_signal_handler(
                         signum, lambda: asyncio.ensure_future(client.disconnect())
                     )
-            workers = [asyncio.create_task(app.queue())]
+            workers = [asyncio.create_task(app.queue()),
+                       *(asyncio.create_task(worker()) for worker in app.background)]
             logging.getLogger(__name__).info("service_ready")
             await client.run_until_disconnected()
         finally:

@@ -92,16 +92,16 @@ class App:
     async def telegram(self, operation, *args, **kwargs):
         loop = asyncio.get_running_loop()
         while True:
-            async with self.transport_lock:
-                delay = self.blocked_until - loop.time()
-                if delay <= 0:
-                    try:
-                        return await operation(*args, **kwargs)
-                    except FloodWaitError as error:
+            delay = self.blocked_until - loop.time()
+            if delay <= 0:
+                try:
+                    return await operation(*args, **kwargs)
+                except FloodWaitError as error:
+                    async with self.transport_lock:
                         self.blocked_until = max(self.blocked_until, loop.time() + error.seconds + 1)
-                        if error.seconds > 60:
-                            raise
-                    delay = self.blocked_until - loop.time()
+                    if error.seconds > 60:
+                        raise
+                delay = self.blocked_until - loop.time()
             await asyncio.sleep(delay)
 
     async def reply(self, event, text):
@@ -163,7 +163,7 @@ class App:
             for task in self.db.tasks(active=True, limit=-1):
                 if len(self.running) >= slots:
                     break
-                if task["status"] == "paused" or task["id"] in self.running:
+                if task["status"] in {"paused", "controlling"} or task["id"] in self.running:
                     continue
                 if task["kind"] in self.workflows:
                     self.running[task["id"]] = asyncio.create_task(self.work(task["id"]))

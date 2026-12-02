@@ -1,7 +1,6 @@
 import asyncio
 import re
 import shutil
-from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
@@ -102,6 +101,9 @@ class Downloads:
     async def execute(self, task_id):
         app, task = self.app, self.app.db.task(task_id)
         data = task["data"]
+        if data.get("sources") and not data.get("local_only"):
+            await app.transfer.finish(task_id, [])
+            return
         engine_key, engine_id = data.get("engine"), data.get("engine_id")
         source = None
         fresh = not engine_id
@@ -154,7 +156,11 @@ class Downloads:
                 files = [mount.to_host(name, root) for name in info["paths"]]
                 if not files or any(not path.is_file() for path in files):
                     raise UserError("Downloaded files could not be verified in the configured mount.")
-                app.db.update(task_id, "completed", files=[str(path) for path in files], kept=True)
+                if data.get("local_only"):
+                    app.db.update(task_id, "completed", files=[str(path) for path in files],
+                                  kept=True, error=None)
+                else:
+                    await app.transfer.finish(task_id, files, root)
                 return
             if info["state"] == "paused" or info["state"].startswith(("stopped", "paused")):
                 app.db.update(task_id, "paused")
@@ -167,12 +173,14 @@ class Downloads:
                 return
             await asyncio.sleep(3)
 
-    async def submit(self, event, query):
-        tokens = arguments(query)
-        flags = {token for token in tokens if token.startswith("--")}
-        sources = [token for token in tokens if not token.startswith("--")]
-        if flags - {"--keep", "--local-only"}:
-            raise UserError("Use only --keep or --local-only with local storage.")
+    async def submit(self, event, query, mode):
+        from .transfer import transfer_options
+
+        sources, options = transfer_options(self.app, query, "mirror" if mode == "mirror" else "leech")
+        if mode == "store":
+            if "--to" in arguments(query):
+                raise UserError("Use a transfer command to specify a destination.")
+            options.update(local_only=True, retain=True)
         attachment = None
         if not sources and event.is_reply:
             reply = await event.get_reply_message()
@@ -187,9 +195,9 @@ class Downloads:
         ids = []
         for payload in ([dict(attachment=attachment)] if attachment else
                         [dict(source=source) for source in sources]):
-            task = self.app.db.create("download", retain=True, **payload)
+            task = self.app.db.create("download", **options, **payload)
             ids.append(task["id"])
-        await self.app.reply(event, "Queued for local storage: " + ", ".join(ids))
+        await self.app.reply(event, "Queued · " + ", ".join(ids))
 
     async def control(self, event, task_id, action):
         app = self.app
@@ -202,23 +210,28 @@ class Downloads:
         elif action == "resume":
             if status != "paused":
                 raise UserError("Only paused tasks can be resumed.")
-            if data.get("engine_id"):
+            if data.get("engine_id") and not data.get("sources"):
                 _, engine, info = await self.inspect(task)
                 if not info["done"]:
                     await engine.control("resume", data["engine_id"])
             app.db.update(task_id, "queued", error=None)
-        elif status in {"completed", "failed", "cancelled"}:
+        elif status in {"completed", "failed", "cancelled", "controlling"}:
             raise UserError("This task is already closed.")
         else:
-            if running := app.running.get(task_id):
-                running.cancel()
-                await asyncio.gather(running, return_exceptions=True)
-            task = app.db.task(task_id)
-            data = task["data"]
-            if data.get("engine_id"):
-                _, engine, info = await self.inspect(task)
-                if not info["done"]:
-                    await engine.control(action, data["engine_id"])
+            if status in {"cleanup_pending", "cleaning"}:
+                raise UserError("Verified cleanup is already in progress.")
+            app.db.update(task_id, "controlling")
+            try:
+                if running := app.running.get(task_id):
+                    running.cancel()
+                    await asyncio.gather(running, return_exceptions=True)
+                if data.get("engine_id") and not data.get("sources"):
+                    _, engine, info = await self.inspect(task)
+                    if not info["done"]:
+                        await engine.control(action, data["engine_id"])
+            except BaseException:
+                app.db.update(task_id, status)
+                raise
             app.db.update(task_id, "paused" if action == "pause" else "cancelled")
         await app.reply(event, f"{task_id} · {app.db.task(task_id)['status']}")
 
@@ -227,8 +240,14 @@ def install(app, http):
     downloads = app.downloads = Downloads(app, http)
     app.workflows["download"] = downloads.execute
     add = app.registry.add
-    add("store", "downloads", "URL_OR_MAGNET", "Download to persistent local storage.",
-        downloads.submit, available=lambda: bool(downloads.engines))
+    for mode in ("store", "dl"):
+        async def submit(event, query, mode=mode):
+            await downloads.submit(event, query, mode)
+
+        add(mode, "downloads", "URL_OR_MAGNET [--keep | --local-only] [--to DEST]",
+            "Download to persistent storage." if mode == "store" else "Download and deliver files.",
+            submit, ("leech", "torrent") if mode == "dl" else (),
+            available=lambda: bool(downloads.engines))
 
     def handler(action):
         async def command(event, query):
