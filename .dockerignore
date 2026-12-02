@@ -1,0 +1,10 @@
+**
+!Dockerfile
+!README.md
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+!pyproject.toml
+!gramharbor/
+!gramharbor/**
+gramharbor/**/__pycache__/
+gramharbor/**/*.py[cod]

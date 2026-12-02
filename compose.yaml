@@ -1,0 +1,21 @@
+services:
+  gramharbor:
+    build:
+      context: .
+      args:
+        APP_UID: "${GRAMHARBOR_UID:-10001}"
+        APP_GID: "${GRAMHARBOR_GID:-10001}"
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    volumes:
+      - "${GRAMHARBOR_PRIVATE:-./state}:/private:rw"
+      - "${GRAMHARBOR_RUNTIME_ENV:-./state/runtime.env}:/run/gramharbor/runtime.env:ro"
+      - "${GRAMHARBOR_DATA:-./data}:/data:rw"
+    extra_hosts:
+      - host.docker.internal:host-gateway

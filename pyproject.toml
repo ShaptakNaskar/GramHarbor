@@ -7,6 +7,9 @@ name = "gramharbor"
 version = "0.1.0"
 description = "Self-hosted modular Telegram userbot"
 requires-python = ">=3.12"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 dependencies = [
     "Telethon==1.46.0",
     "python-dotenv>=1.1,<2",

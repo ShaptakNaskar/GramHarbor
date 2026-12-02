@@ -1,0 +1,27 @@
+# Optional helpers for a new installation.
+services:
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    restart: unless-stopped
+    environment:
+      PUID: "${GRAMHARBOR_UID:-10001}"
+      PGID: "${GRAMHARBOR_GID:-10001}"
+      WEBUI_PORT: 8080
+    volumes:
+      - "${GRAMHARBOR_ENGINE_DATA:-./artifacts}/qbittorrent:/config"
+      - "${GRAMHARBOR_DATA:-./data}/torrents:/downloads"
+    ports:
+      - "127.0.0.1:8080:8080"
+  aria2:
+    image: p3terx/aria2-pro:latest
+    restart: unless-stopped
+    environment:
+      PUID: "${GRAMHARBOR_UID:-10001}"
+      PGID: "${GRAMHARBOR_GID:-10001}"
+      RPC_PORT: 6800
+      RPC_SECRET: "${ENGINE_ARIA_SECRET:?set ENGINE_ARIA_SECRET for the optional engines}"
+    volumes:
+      - "${GRAMHARBOR_ENGINE_DATA:-./artifacts}/aria2:/config"
+      - "${GRAMHARBOR_DATA:-./data}/direct:/downloads"
+    ports:
+      - "127.0.0.1:6800:6800"
