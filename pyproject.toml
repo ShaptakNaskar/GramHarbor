@@ -11,6 +11,7 @@ dependencies = [
     "Telethon==1.46.0",
     "python-dotenv>=1.1,<2",
     "aiohttp>=3.13,<4",
+    "yt-dlp[default]==2026.11.23",
 ]
 
 [project.optional-dependencies]
