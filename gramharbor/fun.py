@@ -3,7 +3,6 @@ import asyncio
 import io
 import math
 import operator
-import random
 import re
 import secrets
 import shutil
@@ -23,16 +22,6 @@ from .ui import code, lines, pre, wire
 
 BINARY = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
           ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: operator.pow}
-JOKES = (
-    "Why did the archive apply for a smaller apartment? It was getting compressed.",
-    "The calendar took a day off. It had too many dates.",
-    "The network cable went to a party. It made a connection.",
-)
-FACTS = (
-    "A sidereal day on Earth lasts roughly 23 hours and 56 minutes.",
-    "A heptagon has seven sides.",
-    "An octopus has three hearts.",
-)
 
 
 def calculate(query):
@@ -187,8 +176,6 @@ def install(app):
         ("coin", "", "Flip a coin.", text_command(lambda _: secrets.choice(("Heads", "Tails"))), None),
         ("dice", "[SIDES]", "Roll a die with configurable sides.", dice, None),
         ("choose", "A | B", "Choose one of the supplied options.", choose, None),
-        ("joke", "", "Tell a short joke.", text_command(lambda _: random.choice(JOKES)), None),
-        ("fact", "", "Show a short fact.", text_command(lambda _: random.choice(FACTS)), None),
         ("qr", "TEXT", "Create a QR code.", qr, None),
         ("qrread", "", "Read a QR code from a replied image.", qrread, lambda: bool(zbar)),
         ("sticker", "", "Convert a replied image to WebP sticker media.", sticker, None),

@@ -8,7 +8,8 @@ from gramharbor.ui import Presentation
 
 
 def active(kind):
-    game = new_game(kind, -100, 1, 2, 999)
+    puzzle = {"word": "abba", "difficulty": "medium", "credit": "Test fixture"} if kind == "hangman" else None
+    game = new_game(kind, -100, 1, 2, 999, puzzle)
     game["status"] = "active"
     return game
 

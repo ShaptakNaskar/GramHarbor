@@ -12,6 +12,8 @@ Install Python 3.12+ with venv support. Install FFmpeg and FFprobe for media, 7-
 
 Use `systemctl status gramharbor` and `journalctl -u gramharbor -n 60` for diagnostics. `sudo systemctl stop gramharbor` releases the Telegram session. After restarting, check for `service_ready` and send `.ping` and `.services` in Saved Messages.
 
+Run `python -m gramharbor.main --prepare-content` with the same virtual environment, service account and private runtime environment to seed the offline games and entertainment cache. This can run while the service is active. See [content setup](content-providers.md).
+
 ## Docker Compose
 
 1. Create private state and public-to-your-local-services data directories. Set `GRAMHARBOR_UID` and `GRAMHARBOR_GID` to a dedicated UID/GID with write access. Use mode 0700 for state and 0600 for its runtime environment file. Set `STATE_DIR=/private`, `TELEGRAM_SESSION=/private/telegram.session`, and configure approved paths as viewed inside the container.

@@ -13,6 +13,8 @@ from .branding import Branding
 from .config import Config, UserError, private_path
 from .core import App
 from .db import Database
+from .providers import commands as content_commands
+from .providers.manager import Manager, http_session
 
 
 @contextlib.contextmanager
@@ -49,6 +51,8 @@ async def run(config, login=False, check=False):
                                 catch_up=False, raise_last_call_error=True)
         db = None
         http = None
+        content_http = None
+        content = None
         workers = []
         try:
             if login:
@@ -68,6 +72,8 @@ async def run(config, login=False, check=False):
             admin.install(app)
             http = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True),
                                          timeout=aiohttp.ClientTimeout(total=20))
+            content_http = http_session()
+            app.content = content = Manager(config, content_http)
             downloads.install(app, http)
             transfer.install(app)
             drive.install(app)
@@ -77,7 +83,12 @@ async def run(config, login=False, check=False):
             settings.install(app)
             automation.install(app)
             fun.install(app)
-            games.install(app)
+            content_commands.install(app)
+
+            async def puzzle_for(kind, query):
+                return await content_commands.game_content(content, kind, query)
+
+            games.install(app, puzzle_for)
             client.add_event_handler(app.route, events.NewMessage())
             for signum in (signal.SIGTERM, signal.SIGINT):
                 with contextlib.suppress(NotImplementedError):
@@ -97,8 +108,26 @@ async def run(config, login=False, check=False):
             await client.disconnect()
             if http:
                 await http.close()
+            if content_http:
+                await content_http.close()
+            if content:
+                content.cache.close()
             if db:
                 db.connection.close()
+
+
+async def prepare_content(config):
+    os.umask(0o077)
+    config.state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    async with http_session() as session:
+        manager = Manager(config, session)
+        try:
+            for name, result in (await manager.prepare()).items():
+                print(f"{name}  {result}")
+            if "scowl" in manager.enabled and not manager.cache.count("scowl"):
+                raise UserError("SCOWL word pool unavailable. Check the dataset and retry.")
+        finally:
+            manager.cache.close()
 
 
 def main():
@@ -106,11 +135,16 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--login", action="store_true", help="Authorize a personal account interactively")
     mode.add_argument("--check", action="store_true", help="Check authorization without sending messages")
+    mode.add_argument("--prepare-content", action="store_true", help="Download and verify offline content datasets")
     options = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger("telethon").setLevel(logging.CRITICAL)
     try:
-        asyncio.run(run(Config.load(), options.login, options.check))
+        config = Config.load()
+        if options.prepare_content:
+            asyncio.run(prepare_content(config))
+        else:
+            asyncio.run(run(config, options.login, options.check))
     except KeyboardInterrupt:
         pass
     except UserError as error:

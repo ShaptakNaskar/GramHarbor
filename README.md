@@ -34,6 +34,7 @@ Use `.theme` to choose among `modern`, `minimal` and `terminal`. See [Telegram a
 
 - [Architecture and plugin development](docs/architecture.md)
 - [Commands and game instructions](docs/commands.md)
+- [Content providers, offline setup and data licenses](docs/content-providers.md)
 - [Setup, upgrades and troubleshooting](docs/deployment.md)
 - [Implementation plan](IMPLEMENTATION_PLAN.md) and [test matrix](TEST_MATRIX.md)
 - [Security policy](SECURITY.md), [contributing](CONTRIBUTING.md), [license](LICENSE), and [third-party notices](THIRD_PARTY_NOTICES.md)

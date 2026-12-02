@@ -3,6 +3,7 @@ import hmac
 import re
 import secrets
 import time
+import unicodedata
 from uuid import uuid4
 
 from telethon.tl.types import User
@@ -14,18 +15,16 @@ from .ui import code, italic, join, lines, paragraphs, pre, quote, shorten
 KINDS = {"ttt": "Tic-tac-toe", "connect4": "Connect Four", "rps": "Rock-paper-scissors",
          "hangman": "Hangman", "wordguess": "Word guessing", "numberguess": "Number guessing",
          "trivia": "Trivia"}
-WORDS = ("harbor", "comet", "orchid", "volcano", "lantern", "meadow", "sapphire", "sparrow")
-QUESTIONS = (("How many sides does an octagon have?", "eight", "8"),
-             ("What gas do plants use in photosynthesis?", "carbon dioxide", "co2"),
-             ("Which planet is called the Red Planet?", "mars"),
-             ("What is the square root of 81?", "nine", "9"))
+PUZZLE_GAMES = {"hangman", "wordguess", "trivia"}
 
 
 def commitment(game_id, choice, salt):
     return hashlib.sha256(f"{game_id}:{choice}:{salt}".encode()).hexdigest()
 
 
-def new_game(kind, chat, owner, opponent, ttl):
+def new_game(kind, chat, owner, opponent, ttl, puzzle=None):
+    if kind in PUZZLE_GAMES and puzzle is None:
+        raise ValueError("This game requires a prepared puzzle.")
     game = dict(id=uuid4().hex[:8], kind=kind, chat=chat, players=[owner, opponent],
                 status="invited", until=time.time() + ttl, ttl=ttl, turn=0, winner=None)
     if kind == "ttt":
@@ -35,18 +34,28 @@ def new_game(kind, chat, owner, opponent, ttl):
     elif kind == "rps":
         game.update(commits={}, choices={})
     elif kind in {"hangman", "wordguess"}:
-        game.update(answer=secrets.choice(WORDS), guesses=[], misses=0)
+        game.update(answer=puzzle["word"], guesses=[], misses=0)
     elif kind == "numberguess":
         game.update(answer=secrets.randbelow(100) + 1, low=1, high=100, guesses=0)
-    else:
-        question, *answers = secrets.choice(QUESTIONS)
-        game.update(question=question, answer=answers, guesses=0)
+    elif kind == "trivia":
+        choices = list(puzzle["choices"])
+        correct = choices[0]
+        secrets.SystemRandom().shuffle(choices)
+        game.update(question=puzzle["prompt"], answer=[correct], options=choices, guesses=0)
+    if puzzle:
+        game.update(credit=puzzle["credit"], difficulty=puzzle["difficulty"])
+        if puzzle.get("category"):
+            game["category"] = puzzle["category"]
     return game
 
 
 def finish(game, player=None, reason="finished"):
     game.update(status="done", winner=player, reason=reason)
     return game
+
+
+def answer_key(value):
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().replace("’", "'").split())
 
 
 def has_line(board, index, width, height, target):
@@ -151,10 +160,15 @@ def play(game, player, value):
             game["high"] = number - 1
             reply = "Lower."
     else:
-        if not guess or len(guess) > 100:
+        if not guess or len(guess) > 150:
             raise UserError("Enter a short answer.")
+        options = game.get("options", ())
+        if options and guess in ("1", "2", "3", "4"):
+            guess = options[int(guess) - 1]
+        elif options:
+            guess = guess.removeprefix("text ")
         game["guesses"] += 1
-        if guess in game["answer"]:
+        if answer_key(guess) in {answer_key(answer) for answer in game["answer"]}:
             finish(game, player)
         elif game["guesses"] >= 6:
             finish(game)
@@ -168,12 +182,14 @@ def render(game, ui, notice=""):
     kind, status = game["kind"], game["status"]
     key = game["id"]
     names = game.get("names", ["First player", "Second player"])
-    title = lines(ui.heading(KINDS[kind]), ui.row("Game", key, mono=True))
+    mode = " · ".join(game[field].title() for field in ("category", "difficulty") if game.get(field))
+    credit = italic(game["credit"]) if game.get("credit") else None
+    title = lines(ui.heading(KINDS[kind]), ui.row("Game", key, mono=True), italic(mode) if mode else None)
     players = join(names[0], "  ·  ", names[1])
     if status == "invited":
         return paragraphs(title, players, lines(
             ui.status("queued", "Waiting for " + names[1]), ui.command("gameaccept", key),
-        ))
+        ), credit)
     board_view = None
     if "board" in game:
         width = 3 if kind == "ttt" else 7
@@ -218,16 +234,21 @@ def render(game, ui, notice=""):
             prompt = ui.row("Range", f"{game['low']}–{game['high']}")
         elif kind == "trivia":
             prompt = quote(game["question"])
+            if options := game.get("options"):
+                prompt = paragraphs(prompt, lines(*(
+                    join(code(index), "  ", answer) for index, answer in enumerate(options, 1)
+                )))
+                move = "NUMBER OR ANSWER"
         activity = lines(ui.status("active", f"Turn · {names[game['turn']]}"), prompt,
                          ui.command("move", f"{key} {move}"))
-    return paragraphs(title, players, board_view, italic(notice) if notice else None, activity)
+    return paragraphs(title, players, board_view, italic(notice) if notice else None, activity, credit)
 
 
 def scoped(game, event):
     return bool(game and game["chat"] == event.chat_id and event.sender_id in game["players"])
 
 
-def install(app):
+def install(app, puzzle_for=None):
     add = app.registry.add
 
     def save(game):
@@ -244,8 +265,16 @@ def install(app):
             save(game)
         return game
 
+    def check_slot(key, sender):
+        index = app.db.get(key, [])
+        active = [record for record in (app.db.get("game." + value) for value in index)
+                  if record and record["status"] != "done" and record["until"] > time.time()]
+        if len(active) >= 4 or any(sender in record["players"] for record in active):
+            raise UserError("Finish the existing challenge with this player first.")
+        return index
+
     async def challenge(event, query, kind):
-        if query or not event.is_reply or event.chat_id == app.owner:
+        if (query and kind not in PUZZLE_GAMES) or not event.is_reply or event.chat_id == app.owner:
             raise UserError("Reply to another player's message in a private or approved game chat.")
         msg = await event.get_reply_message()
         if not msg or msg.fwd_from or msg.via_bot_id:
@@ -255,13 +284,15 @@ def install(app):
                 or sender.id == app.owner or sender.id != msg.sender_id):
             raise UserError("Invite a real person in this chat.")
         key = f"game.chat.{event.chat_id}"
-        index = app.db.get(key, [])
-        active = [record for record in (app.db.get("game." + value) for value in index)
-                  if record and record["status"] != "done" and record["until"] > time.time()]
-        if len(active) >= 4 or any(sender.id in record["players"] for record in active):
-            raise UserError("Finish the existing challenge with this player first.")
+        index = check_slot(key, sender.id)
+        puzzle = None
+        if kind in PUZZLE_GAMES:
+            if not puzzle_for:
+                raise UserError("The content providers are unavailable.")
+            puzzle = await puzzle_for(kind, query)
+            index = check_slot(key, sender.id)
         ttl = app.db.get("game_timeout", app.config.integer("GAME_TIMEOUT_MINUTES", 30, 1, 1440)) * 60
-        game = new_game(kind, event.chat_id, app.owner, sender.id, ttl)
+        game = new_game(kind, event.chat_id, app.owner, sender.id, ttl, puzzle)
         game["names"] = [
             shorten(" ".join(app.owner_name.split()), 48),
             shorten(" ".join((sender.first_name or "Guest").split()), 48),
@@ -332,7 +363,10 @@ def install(app):
     for kind in KINDS:
         async def begin(event, query, kind=kind):
             await challenge(event, query, kind)
-        add(kind, "games", "(reply to player)", "Invite a second player.", begin, permission="game_owner")
+        filters = ("[CATEGORY] [DIFFICULTY] " if kind == "trivia" else
+                   "[DIFFICULTY] " if kind in PUZZLE_GAMES else "")
+        add(kind, "games", filters + "(reply to player)", "Invite a second player.", begin,
+            permission="game_owner")
     add("games", "games", "", "Show two-player games and controls.", listing, permission="game_owner")
     add("scoreboard", "games", "", "Show wins from recent games in this chat.", scoreboard,
         permission="game_owner")

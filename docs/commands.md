@@ -36,9 +36,13 @@ Use `--keep` to preserve task-owned originals after delivery. Use `--local-only`
 
 `.remind 15m MESSAGE` schedules a Saved Messages reminder. `.reminders` lists pending or uncertain reminders and accepts `--cancel ID`. Utility commands include `.type`, `.reverse`, `.mock`, `.ascii`, `.coin`, `.dice`, `.choose A | B`, `.joke`, `.fact`, `.qr`, `.qrread`, `.sticker`, `.tts`, `.calc`, and `.template`. QR reading requires ZBar and text-to-speech requires eSpeak NG. Polls, GIF conversion, translation, weather and speech-to-text are outside this release.
 
+`.joke programming` selects a category. `.define WORD`, `.synonym WORD`, `.antonym WORD` and `.rhyme WORD` look up English entries. Use `.providers` for source order and `.providerstatus` for diagnostics. See [content providers](content-providers.md) for offline availability and configuration.
+
 ## Multiplayer
 
 The owner replies to the intended player's message with `.ttt`, `.connect4`, `.rps`, `.hangman`, `.wordguess`, `.numberguess`, or `.trivia`. Private chats work by default. Add group chat IDs to `GAME_GROUPS` for group play. The invitee sends `.gameaccept ID` in the same chat. Both players use `.move ID GUESS` and can `.resign ID`. `.scoreboard` summarizes recent wins in that chat. Invitations and inactive games time out.
+
+`.trivia science hard` or `.trivia gaming` selects questions by category and optionally by difficulty. After acceptance, answer with `.move ID 2` for the second choice or `.move ID ANSWER` to type the answer. Use `.move ID text 3` if the literal answer is a number from 1 to 4. `.hangman medium` and `.wordguess hard` choose from the word pool. Both word games accept `easy`, `medium` and `hard`, with `medium` as the default.
 
 Rock-paper-scissors uses commit and reveal. Each player privately chooses `rock`, `paper`, or `scissors`, generates a random salt, and computes SHA-256 of `ID:choice:salt`. This Python example generates a commitment on your machine. Replace the example ID and choice first.
 
