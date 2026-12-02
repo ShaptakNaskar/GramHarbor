@@ -1,6 +1,6 @@
 # Commands
 
-The default prefix is `.`. Send `.help` for the directory, `.help downloads` or `.help media` for a category, and `.help dl` for command usage. If a category and command share a name, add the prefix to select the command, as in `.help .downloads`. Owner commands default to Saved Messages. Explicit owner-chat allowlists expand this. Upload destinations use the `saved` alias, optionally `drive` and named approved private channels configured as `DEST_NAME=-100…`. Verify Telegram privacy and membership for channels you approve.
+The default prefix is `.`. Send `.help` for the directory, `.help all` for every available command's syntax, or `.help media` for a category. Use `.help dl` for switch descriptions and aliases. If a category and command share a name, add the prefix to select the command, as in `.help .downloads`. Owner commands default to Saved Messages. Explicit owner-chat allowlists expand this. Upload destinations use the `saved` alias, optionally `drive` and named approved private channels configured as `DEST_NAME=-100…`. Verify Telegram privacy and membership for channels you approve.
 
 ## Transfers
 
@@ -17,6 +17,8 @@ The default prefix is `.`. Send `.help` for the directory, `.help downloads` or 
 Use `--keep` to preserve task-owned originals after delivery. Use `--local-only` to preserve files without uploading. `--to DEST` cannot be combined with `--local-only`. Existing-path uploads always preserve their source. Use the separate `.rm` confirmation workflow for a deliberate file deletion. The per-workflow settings `cleanup.leech`, `cleanup.media`, and `cleanup.mirror` override environment retention defaults.
 
 `SPLIT_SIZE_MB` is in MiB, each 1,048,576 bytes. The default is 1,900 MiB, including on Premium accounts. GramHarbor detects account status but uses the same conservative cap. `SPLIT_MODE=raw` uses ordered binary parts and reports SHA-256. For a directory, it first creates an uncompressed ZIP. Put all parts together and concatenate them in order. With `SPLIT_MODE=7z`, put the numbered volumes together and extract the first volume with 7-Zip. Telegram verification records returned document and message IDs and checks the document size.
+
+Use `.settings telegram_upload_concurrency 2` to allow two chunks in flight for the next Telegram document above 10 MiB. It accepts 1–4. Use `.settings telegram_upload_concurrency --reset` to return to the `TELEGRAM_UPLOAD_CONCURRENCY` environment setting, which defaults to 1.
 
 ## Drive and media
 

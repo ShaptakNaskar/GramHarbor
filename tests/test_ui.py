@@ -8,7 +8,7 @@ from telethon.tl.types import (
     MessageEntityBlockquote, MessageEntityBold, MessageEntityCode, MessageEntityItalic, MessageEntityPre,
 )
 
-from gramharbor import admin, progress
+from gramharbor import admin, automation, downloads, drive, files, fun, games, media, progress, settings, transfer
 from gramharbor.branding import Branding
 from gramharbor.config import Config
 from gramharbor.core import App
@@ -116,7 +116,7 @@ async def test_theme_is_persistent_and_help_filters_by_current_registry(db, tmp_
     text, _ = response(item)
     assert "A < B" in text and ".help downloads" in text and "Google Drive" not in text
     await help_command(item, "downloads")
-    assert ".dl  Download & send" in response(item)[0]
+    assert ".dl URL  Download & send" in response(item)[0]
     await help_command(item, ".downloads")
     assert "Read engine status" in response(item)[0]
     with pytest.raises(admin.UserError):
@@ -125,6 +125,54 @@ async def test_theme_is_persistent_and_help_filters_by_current_registry(db, tmp_
     text, _ = response(item)
     assert "Cloud & media" in text and "1 service online" in text
     assert ".dl" in text and ".mirror" not in text
+
+
+async def test_help_shows_real_command_switches_and_paginates_full_reference(db, tmp_path, monkeypatch):
+    app = App(Config({"STATE_DIR": str(tmp_path), "ARIA_URL": "http://localhost", "ARIA_ROOT": str(tmp_path)}),
+              db, None, 1)
+    app.branding = Branding(app)
+    monkeypatch.setattr(drive.Drive, "available", lambda _: True)
+    monkeypatch.setattr(media.Media, "available", lambda _: True)
+    admin.install(app)
+    downloads.install(app, None)
+    for module in (transfer, drive, media, files, automation, fun, games, progress, settings):
+        module.install(app)
+    item = event()
+    help_command = app.registry.commands["help"].handler
+    await help_command(item, "media")
+    assert ".audio [URL] [--format FORMAT] [--subs] [--embed-thumbnail]" in response(item)[0]
+    await help_command(item, ".music")
+    text, _ = response(item)
+    assert ".music" in text and "Choose mp3, opus, m4a, flac" in text
+    assert "--quality" not in text
+
+    item.reply.reset_mock()
+    await help_command(item, "all")
+    pages = [telegram_parse(call.args[0])[0] for call in item.reply.await_args_list]
+    assert len(pages) > 1 and all(units(page) <= TEXT_LIMIT for page in pages)
+    text = "".join(page.removeprefix(GENERATED) for page in pages)
+    for command in app.registry.commands.values():
+        if app.available(command):
+            assert app.ui.command(command.name, command.usage).plain in text
+    for option in ("--resend-unconfirmed", "--keep", "--to DEST", "--quality", "--page N",
+                   "--enable", "--disable", "--remove", "--in-place", "--confirm", "--cancel", "--reset"):
+        assert option in text
+
+
+async def test_telegram_upload_concurrency_can_be_changed_and_reset(db):
+    app = App(Config({"TELEGRAM_UPLOAD_CONCURRENCY": "2"}), db, None, 1)
+    settings.install(app)
+    update = app.registry.commands["settings"].handler
+    item = event()
+    assert transfer.telegram_upload_concurrency(app) == 2
+    await update(item, "telegram_upload_concurrency 4")
+    assert transfer.telegram_upload_concurrency(app) == 4
+    await update(item, "")
+    assert "telegram_upload_concurrency  4" in response(item)[0]
+    with pytest.raises(admin.UserError, match="1 to 4"):
+        await update(item, "telegram_upload_concurrency 5")
+    await update(item, "telegram_upload_concurrency --reset")
+    assert transfer.telegram_upload_concurrency(app) == 2
 
 
 @pytest.mark.asyncio

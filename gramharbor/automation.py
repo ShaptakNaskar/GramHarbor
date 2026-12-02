@@ -200,6 +200,7 @@ def install(app):
         ("remind", "DURATION MESSAGE", "Schedule a persistent Saved Messages reminder.", remind, ("countdown",)),
         ("reminders", "[--cancel ID]", "List or cancel reminders.", show_reminders, ()),
     ):
-        app.registry.add(name, "automation", usage, desc, handler, aliases)
+        details = (("--cancel ID", "Remove a reminder listed by reminders."),) if name == "reminders" else ()
+        app.registry.add(name, "automation", usage, desc, handler, aliases, details=details)
     app.automation.append(incoming)
     app.background.append(lambda: reminders(app))

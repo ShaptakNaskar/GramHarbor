@@ -9,13 +9,14 @@ from .core import arguments
 from .health import service_list, snapshot
 from .media import QUALITY
 from .progress import elapsed, size
+from .transfer import telegram_upload_concurrency
 from .ui import code, lines, paragraphs
 
 
 BOUNDS = {
     "concurrency": (1, 8), "progress_seconds": (5, 120), "split_mib": (1, 1900),
     "min_free_mib": (64, 10**6), "media_quality": (360, 2160), "game_timeout": (1, 1440),
-    "afk_cooldown": (60, 86400),
+    "afk_cooldown": (60, 86400), "telegram_upload_concurrency": (1, 4),
 }
 FLAGS = {"seed", "cleanup.leech", "cleanup.mirror", "cleanup.media", "afk.groups"}
 
@@ -25,7 +26,8 @@ def install(app):
         ui = app.ui
         tokens = arguments(query)
         if not tokens:
-            rows = [ui.row(key, app.db.get(key, "Environment default"))
+            rows = [ui.row(key, telegram_upload_concurrency(app) if key == "telegram_upload_concurrency"
+                           else app.db.get(key, "Environment default"))
                     for key in sorted(set(BOUNDS) | FLAGS | {"prefix"})]
             await app.reply(event, paragraphs(ui.header("Settings"), lines(*rows),
                                               ui.command("theme")))
@@ -119,7 +121,7 @@ def install(app):
         await app.reply(event, "GramHarbor " + version("gramharbor"))
 
     for name, usage, description, handler in (
-        ("settings", "[KEY VALUE]", "Inspect or change non-secret settings.", settings),
+        ("settings", "[KEY (VALUE | --reset)]", "Inspect or change non-secret settings.", settings),
         ("plugins", "", "List plugin states.", plugins),
         ("enable", "CATEGORY", "Enable a plugin category.", enable),
         ("disable", "CATEGORY", "Disable a plugin category.", disable),
@@ -128,4 +130,10 @@ def install(app):
         ("ping", "", "Check that GramHarbor responds.", ping),
         ("version", "", "Show the installed version.", app_version),
     ):
-        app.registry.add(name, "admin", usage, description, handler)
+        details = (
+            ("KEY VALUE", "Run settings without any arguments to list the available keys."),
+            ("telegram_upload_concurrency 1–4", "Set how many chunks can be in flight for Telegram "
+             "documents over 10 MiB. Applies to the next upload."),
+            ("KEY --reset", "Return the setting to its environment default."),
+        ) if name == "settings" else ()
+        app.registry.add(name, "admin", usage, description, handler, details=details)

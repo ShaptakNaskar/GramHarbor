@@ -437,10 +437,17 @@ def install(app, puzzle_for=None):
                    "[CATEGORY] [DIFFICULTY] " if kind in PUZZLE_GAMES else "")
         add(kind, "games", filters + "(reply to player)", "Invite a second player.", begin,
             permission="game_owner")
-    add("rpspick", "games", "ID CHOICE", "Lock your RPS choice in Saved Messages.", private_pick)
+    add("rpspick", "games", "ID (rock | paper | scissors)",
+        "Lock your RPS choice in Saved Messages.", private_pick)
     add("games", "games", "", "Show two-player games and controls.", listing, permission="game_owner")
     add("scoreboard", "games", "", "Show wins from recent games in this chat.", scoreboard,
         permission="game_owner")
     add("gameaccept", "games", "ID", "Accept your invitation.", accept, permission="player")
-    add("move", "games", "ID MOVE", "Play your turn.", move, permission="player")
+    add("move", "games", "ID (MOVE | text ANSWER | commit HASH | reveal CHOICE SALT)",
+        "Play your turn.", move, permission="player", details=(
+            ("MOVE", "Use the board position, column, guess, trivia answer or choice for your game."),
+            ("text ANSWER", "In multiple-choice trivia, use this to enter a literal answer such as 3."),
+            ("commit HASH", "In manual RPS, submit a SHA-256 hash of ID:choice:salt."),
+            ("reveal CHOICE SALT", "In manual RPS, reveal after both commitments are recorded."),
+        ))
     add("resign", "games", "ID", "Exit your game.", resign, permission="player")

@@ -21,6 +21,16 @@ from .volumes import VolumeReader, plan_volumes
 
 
 MIB = 1024**2
+DELIVERY_USAGE = "[--keep] [--local-only | --to DEST]"
+KEEP_DETAIL = ("--keep", "Keep the local files after verified delivery.")
+LOCAL_DETAIL = ("--local-only", "Keep the files on disk without sending them.")
+DEST_DETAIL = ("--to DEST", "Send to saved (the default), drive if configured, or an approved alias.")
+DELIVERY_DETAILS = (KEEP_DETAIL, LOCAL_DETAIL, DEST_DETAIL)
+
+
+def telegram_upload_concurrency(app):
+    override = app.db.get("telegram_upload_concurrency")
+    return app.config.integer("TELEGRAM_UPLOAD_CONCURRENCY", 1, 1, 4) if override is None else override
 
 
 async def upload_chunks(app, path, size, concurrency, progress, reader=None):
@@ -212,6 +222,7 @@ class Transfer:
         aggregate = sum(part["length"] if "segments" in part else part["stamp"][2] for part in parts)
         complete = 0
         async with self.upload_lock:
+            concurrency = telegram_upload_concurrency(app)
             for index, part in enumerate(parts, 1):
                 marker = f"GramHarbor {task_id} {index}/{len(parts)}"
                 logical = "segments" in part
@@ -257,7 +268,6 @@ class Transfer:
                             total=aggregate, rate=int(sent / max(now - timestamp, 0.05)),
                             part=index, parts=len(parts), part_current=sent, part_total=total))
 
-                concurrency = app.config.integer("TELEGRAM_UPLOAD_CONCURRENCY", 1, 1, 4)
                 if logical:
                     sources = app.db.task(task_id)["data"]["sources"]
                     paths = [Path(item["path"]) for item in sources]
@@ -488,5 +498,12 @@ def install(app):
         await app.reply(event, app.ui.queued([task["id"]], "Attachment queued"))
 
     transfer.queue_upload = upload
-    add("upload", "transfers", "PATH [--to DEST]", "Upload an existing file or folder.", upload)
-    add("tgdl", "transfers", "--keep | --local-only | --to DEST", "Download a replied-to attachment.", tgdl)
+    add("upload", "transfers", "PATH [--keep] [--to DEST]", "Upload an existing file or folder.",
+        upload, details=(("PATH", "Quote paths with spaces. The existing source is always kept."),
+                         ("--keep", "Optional because the source is already preserved."), DEST_DETAIL))
+    add("tgdl", "transfers", "--keep [--to DEST] | --local-only | --to DEST",
+        "Download a replied-to attachment.", tgdl, details=(
+            ("--keep", "Save locally. With --to, also keep a copy after delivery."),
+            LOCAL_DETAIL,
+            ("--to DEST", "Forward to an approved destination other than the source chat."),
+        ))

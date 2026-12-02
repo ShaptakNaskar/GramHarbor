@@ -499,6 +499,22 @@ def install(app):
             else:
                 raise UserError(f"Use {app.prefix}cleanup --dry-run to review eligible artifacts.")
 
+    details = {
+        "ls": (("DIR", "Defaults to the first approved root. Quote paths with spaces."),
+               ("PAGE", "Show 24 results per page. Default is page 1.")),
+        "find": (("NAME", "Search by file or folder name. Quote names with spaces."),
+                 ("PAGE", "Show 24 results per page. Default is page 1.")),
+        "rm": (("--confirm TOKEN", "Delete the exact file shown in the review within three minutes."),),
+        "unzip": (
+            ("ZIP NEW_DIR", "Extract to a new directory and keep the ZIP."),
+            ("--in-place", "Review a low-space extraction that consumes the original ZIP. Requires HatchZip."),
+            ("--confirm TOKEN", "Run the reviewed in-place extraction with the same paths within three minutes."),
+        ),
+        "cleanup": (
+            ("--dry-run [TASK]", "Review eligible files for one task or scan for delivered temporary artifacts."),
+            ("--confirm TOKEN", "Remove only the files covered by that review."),
+        ),
+    }
     for name, usage, description, handler, aliases in (
         ("ls", "[DIR] [PAGE]", "List approved storage files.", listing, ()),
         ("find", "NAME [PAGE]", "Search the primary file root.", find, ()),
@@ -509,9 +525,10 @@ def install(app):
         ("cp", "SRC DST", "Copy a file or directory.", copy, ()),
         ("rm", "FILE | --confirm TOKEN", "Review and confirm deletion of one file.", remove, ()),
         ("zip", "PATH", "Create an uncompressed ZIP archive.", archive, ()),
-        ("unzip", "[--in-place] ZIP NEW_DIR", "Safely extract an archive to a fresh directory.", extract, ()),
+        ("unzip", "ZIP NEW_DIR | --in-place ZIP NEW_DIR [--confirm TOKEN]",
+         "Safely extract an archive to a fresh directory.", extract, ()),
         ("split", "FILE", "Split a file and report its SHA-256.", split, ()),
         ("checksum", "FILE", "Read SHA-256.", checksum, ()),
         ("cleanup", "--dry-run [TASK] | --confirm TOKEN", "Review verified temporary cleanup.", cleanup, ()),
     ):
-        add(name, "files", usage, description, handler, aliases)
+        add(name, "files", usage, description, handler, aliases, details=details.get(name, ()))

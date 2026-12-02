@@ -290,17 +290,25 @@ class Downloads:
 
 
 def install(app, http):
+    from .transfer import DELIVERY_DETAILS, DELIVERY_USAGE
+
     downloads = app.downloads = Downloads(app, http)
     app.workflows["download"] = downloads.execute
     add = app.registry.add
+    source = ("[URL_OR_MAGNET ...]", "Supply up to 10 sources or reply to a link or .torrent file.")
     for mode in ("store", "dl"):
         async def submit(event, query, mode=mode):
             await downloads.submit(event, query, mode)
 
-        add(mode, "downloads", "URL_OR_MAGNET [--keep | --local-only] [--to DEST]",
+        if mode == "store":
+            usage = "[--keep] [--local-only]"
+            details = (("--keep / --local-only", "Local retention is automatic with store."),)
+        else:
+            usage, details = DELIVERY_USAGE, DELIVERY_DETAILS
+        add(mode, "downloads", f"{source[0]} {usage}",
             "Download to persistent storage." if mode == "store" else "Download and deliver files.",
             submit, ("leech", "torrent") if mode == "dl" else (),
-            available=lambda: bool(downloads.engines))
+            available=lambda: bool(downloads.engines), details=(source, *details))
 
     def handler(action):
         async def command(event, query):
@@ -308,7 +316,13 @@ def install(app, http):
         return command
 
     for action in ("pause", "resume", "cancel", "retry"):
-        add(action, "downloads", "ID", f"{action.capitalize()} a GramHarbor job.", handler(action))
+        usage = "ID [--resend-unconfirmed]" if action == "retry" else "ID"
+        details = (
+            ("--resend-unconfirmed", "Resend a Telegram part with no verified receipt. "
+             "Check the destination first because resending can create a duplicate."),
+        ) if action == "retry" else ()
+        add(action, "downloads", usage, f"{action.capitalize()} a GramHarbor job.",
+            handler(action), details=details)
 
     async def external(event, _):
         owned = {task["data"].get("engine_id") for task in app.db.tasks(limit=-1)}

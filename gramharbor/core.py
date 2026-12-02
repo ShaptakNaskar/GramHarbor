@@ -24,6 +24,7 @@ class Command:
     aliases: tuple = ()
     available: object = None
     permission: str = "owner"
+    details: tuple = ()
 
 
 def parse(text, prefix):
@@ -53,8 +54,9 @@ class Registry:
         self.index = {}
 
     def add(self, name, category, usage, description, handler, aliases=(), available=None,
-            permission="owner"):
-        command = Command(name, category, usage, description, handler, aliases, available, permission)
+            permission="owner", *, details=()):
+        command = Command(name, category, usage, description, handler, aliases, available,
+                          permission, details)
         for key in (name, *aliases):
             if key in self.index:
                 raise ValueError(f"Duplicate command: {key}")

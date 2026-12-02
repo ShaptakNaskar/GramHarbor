@@ -184,4 +184,6 @@ def install(app):
         ("tts", "TEXT", "Generate spoken audio locally.", tts, lambda: bool(espeak)),
         ("template", "[NAME [TEXT | --remove]]", "Save or read a text template.", template, None),
     ):
-        app.registry.add(name, "utilities", pattern, description, handler, available=availability)
+        details = (("--remove", "Delete the template with the given name."),) if name == "template" else ()
+        app.registry.add(name, "utilities", pattern, description, handler, available=availability,
+                         details=details)

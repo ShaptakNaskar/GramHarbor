@@ -12,7 +12,7 @@ from .downloads import reservation, space
 from .paths import PublicResolver, files_at, public_url, safe_path
 from .process import run_tool
 from .progress import elapsed
-from .transfer import transfer_options
+from .transfer import DELIVERY_DETAILS, DELIVERY_USAGE, transfer_options
 from .ui import paragraphs, pre
 
 
@@ -271,5 +271,22 @@ def install(app):
         async def handler(event, query, mode=mode, fmt=fmt):
             await submit(event, query, mode, fmt)
 
-        app.registry.add(name, "media", "URL [--quality 1080p] [--keep | --local-only] [--to DEST]",
-                         f"Run the media {mode} workflow.", handler, aliases, media.available)
+        details = [("[URL]", "Supply one media URL or reply to a message with a link.")]
+        if mode in {"video", "playlist"}:
+            heights = ", ".join(f"{height}p" for height in sorted(QUALITY))
+            details.append(("--quality HEIGHT", f"Set the maximum resolution. Choose from {heights}."))
+        if mode == "audio":
+            details.append(("--format FORMAT", f"Choose {', '.join(AUDIO)}. Default is {fmt}."))
+        if mode != "formats":
+            details.append(("--subs", "Download English subtitles where available."))
+        if mode in {"video", "playlist", "audio"}:
+            detail = ("Fetch artwork and embed it in MP3 or M4A." if mode == "audio"
+                      else "Embed artwork when the output format supports it.")
+            details.append(("--embed-thumbnail", detail))
+        usage = " ".join(f"[{option}]" for option, _ in details[1:])
+        if mode != "formats":
+            usage = f"{usage} {DELIVERY_USAGE}"
+            details.extend(DELIVERY_DETAILS)
+        app.registry.add(name, "media", ("[URL] " + usage).strip(),
+                         f"Run the media {mode} workflow.", handler, aliases, media.available,
+                         details=tuple(details))

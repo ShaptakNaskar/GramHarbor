@@ -15,7 +15,7 @@ from .downloads import reservation, space
 from .paths import files_at, safe_component, safe_path
 from .process import ExternalError, RetryLater, run_tool
 from .progress import size
-from .transfer import transfer_options
+from .transfer import DELIVERY_DETAILS, DELIVERY_USAGE, KEEP_DETAIL, transfer_options
 from .ui import code, italic, join, lines, paragraphs
 
 
@@ -356,16 +356,27 @@ def install(app):
                          "--checksum", "--", source, destination)
         await app.reply(event, app.ui.notice("success", "Drive copy complete", code(paths[1])))
 
+    page_detail = ("--page N", "Show 30 results per page. Put this option last. Default is page 1.")
     commands = (
-        ("gdownload", "LINK [--keep | --local-only] [--to DEST]", "Download from Drive and deliver.", download, ("gleech",)),
-        ("mirror", "URL_OR_MAGNET [--keep]", "Download and send to Drive.", mirror, ()),
-        ("gupload", "PATH", "Send an existing file or folder to Drive.", upload, ()),
-        ("gls", "[DIR]", "List the configured Drive remote.", list_files, ()),
-        ("gsearch", "QUERY", "Search Drive paths.", search, ()),
+        ("gdownload", f"LINK {DELIVERY_USAGE}", "Download from Drive and deliver.", download, ("gleech",)),
+        ("mirror", "[URL_OR_MAGNET ...] [--keep]", "Download and send to Drive.", mirror, ()),
+        ("gupload", "PATH [--keep]", "Send an existing file or folder to Drive.", upload, ()),
+        ("gls", "[DIR] [--page N]", "List the configured Drive remote.", list_files, ()),
+        ("gsearch", "QUERY [--page N]", "Search Drive paths.", search, ()),
         ("gquota", "", "Show Drive quota in bytes.", quota, ()),
         ("ginfo", "PATH | ID", "Show Drive object information.", info, ()),
         ("gmkdir", "DIR", "Create a Drive directory.", mkdir, ()),
         ("gcopy", "SRC DST", "Copy within the configured Drive remote.", copy, ()),
     )
+    details = {
+        "gdownload": DELIVERY_DETAILS,
+        "mirror": (("[URL_OR_MAGNET ...]", "Supply up to 10 sources or reply to a link or .torrent."),
+                   KEEP_DETAIL),
+        "gupload": (("PATH", "Quote paths with spaces. The existing source is always kept."),
+                    ("--keep", "Optional because the source is already preserved.")),
+        "gls": (page_detail,),
+        "gsearch": (page_detail,),
+    }
     for name, usage, description, handler, aliases in commands:
-        add(name, "drive", usage, description, handler, aliases, available=drive.available)
+        add(name, "drive", usage, description, handler, aliases, available=drive.available,
+            details=details.get(name, ()))
