@@ -25,6 +25,7 @@ STAGES = {
     "cleaning": ("active", "Cleaning up"),
     "controlling": ("active", "Updating task"),
     "paused": ("paused", "Paused"),
+    "cooldown": ("paused", "Waiting for remote service"),
     "cancelled": ("cancelled", "Cancelled"),
     "failed": ("error", "Task failed"),
     "completed": ("success", "Complete"),
@@ -87,6 +88,8 @@ def task_stage(task):
             )
         elif task["kind"] == "media" and data.get("mode") == "audio":
             heading = "Processing audio"
+    if status == "cooldown" and data.get("destination") == "drive":
+        heading = "Google Drive cooldown"
     if status == "uploading":
         heading = "Uploading to Google Drive" if data.get("destination") == "drive" else "Uploading to Telegram"
     return kind, heading
@@ -150,6 +153,10 @@ def render(app, task):
             active += max(0, now - data["active_since"])
         timing.append(ui.row("Active", elapsed(active)))
     statistics = []
+    if status == "cooldown" and data.get("retry_at"):
+        statistics.append(ui.row("Next retry", elapsed(data["retry_at"] - now)))
+        if data.get("drive_failures"):
+            statistics.append(ui.row("Failed attempts", data["drive_failures"]))
     if status in {"downloading", "uploading", "processing", "paused"}:
         if total > 0:
             statistics.extend([ui.bar(current / total), ui.row("Transferred", f"{size(current)} / {size(total)}")])

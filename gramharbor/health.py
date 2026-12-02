@@ -15,7 +15,7 @@ class Service:
     detail: str = ""
 
     def view(self, ui):
-        kind = {"Online": "success", "Unreachable": "warning"}.get(self.state, "idle")
+        kind = {"Online": "success", "Unreachable": "warning", "Rate limited": "warning"}.get(self.state, "idle")
         value = f"{self.state} · {self.detail}" if self.detail else self.state
         return ui.row(self.name, ui.status(kind, value))
 
@@ -41,7 +41,11 @@ async def snapshot(app):
     google = Service("Google Drive", "Not configured")
     if drive and drive.available():
         expiry, google = getattr(drive, "_health", (0, google))
-        if time.monotonic() >= expiry:
+        if getattr(drive, "cooldown", lambda: 0)() > time.time():
+            google = Service("Google Drive", "Rate limited", "Cooling down")
+        elif getattr(drive, "upload_lock", None) and drive.upload_lock.locked():
+            google = Service("Google Drive", "Busy", "Transfer in progress")
+        elif time.monotonic() >= expiry:
             try:
                 async with asyncio.timeout(5):
                     await drive.call("about", "--json", "--", drive.target())

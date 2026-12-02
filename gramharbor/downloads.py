@@ -248,9 +248,11 @@ class Downloads:
                     raise UserError("Task changed. Check its status.")
                 for part in pending:
                     part["resend_unconfirmed"] = True
-                app.db.update(task_id, "queued", parts=parts, error=None)
+                app.db.update(task_id, "queued", parts=parts, error=None, progress_done=False,
+                              retry_at=None, drive_failures=0)
             else:
-                app.db.update(task_id, "queued", error=None)
+                app.db.update(task_id, "queued", error=None, progress_done=False,
+                              retry_at=None, drive_failures=0)
         elif action == "resume":
             if status != "paused":
                 raise UserError("Only paused tasks can be resumed.")
@@ -258,7 +260,8 @@ class Downloads:
                 _, engine, info = await self.inspect(task)
                 if not info["done"]:
                     await engine.control("resume", data["engine_id"])
-            app.db.update(task_id, "queued", error=None)
+            app.db.update(task_id, "queued", error=None, progress_done=False,
+                              retry_at=None, drive_failures=0)
         elif status in {"completed", "failed", "cancelled", "controlling"}:
             raise UserError("This task is already closed.")
         else:

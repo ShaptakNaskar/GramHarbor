@@ -319,6 +319,7 @@ class Transfer:
             paths = [Path(source["path"]) for source in data["sources"]]
             for path, source in zip(paths, data["sources"]):
                 unchanged(path, source["stamp"])
+            root = Path(data["owned_root"]) if data.get("owned_root") else root
             entity = self.destination(data["destination"])
             if entity == "drive":
                 app.db.update(task_id, "uploading", metrics={})

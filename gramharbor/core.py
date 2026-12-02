@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from telethon.errors import FloodWaitError
 
 from .config import UserError
+from .process import RetryLater
 from .ui import GENERATED, Presentation, wire
 
 
@@ -181,11 +182,15 @@ class App:
     async def work(self, task_id):
         task = self.db.task(task_id)
         started = time.monotonic()
-        self.db.update(task_id, active_since=time.time())
+        self.db.update(task_id, active_since=time.time(), retry_at=None, error=None,
+                       progress_done=False)
         try:
             await self.workflows[task["kind"]](task_id)
+        except RetryLater as error:
+            self.db.update(task_id, "cooldown", error=str(error), retry_at=error.retry_at,
+                           metrics={}, progress_done=False)
         except UserError as error:
-            self.db.update(task_id, "failed", error=str(error))
+            self.db.update(task_id, "failed", error=str(error), retry_at=None)
         except Exception as error:
             self.db.update(task_id, "failed", error=f"Operation failed ({type(error).__name__}).")
             log.warning("task_error task=%s kind=%s", task_id, type(error).__name__)
@@ -210,6 +215,8 @@ class App:
                 if len(self.running) >= slots:
                     break
                 if task["status"] in {"paused", "controlling"} or task["id"] in self.running:
+                    continue
+                if task["status"] == "cooldown" and (task["data"].get("retry_at") or 0) > time.time():
                     continue
                 if task["kind"] in self.workflows:
                     self.running[task["id"]] = asyncio.create_task(self.work(task["id"]))

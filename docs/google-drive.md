@@ -14,4 +14,42 @@ Rclone refreshes authorization and may update its config file. External applicat
 
 A service account is a separate principal. It needs the appropriate infrastructure, permissions and Shared Drive membership. It ordinarily cannot stand in for personal OAuth or own My Drive files. [Google Drive service-account limitations](https://developers.google.com/workspace/drive/api/guides/handle-errors#storagequotaexceeded)
 
-GramHarbor verifies Drive uploads by object ID, size and MD5 when provided. Single-file downloads by ID rely on Rclone's transfer result and use a generated local filename. Folder downloads use the folder ID and compare downloaded paths, sizes and available hashes. Links that require a separate resource key are unavailable through the link command. File visibility and quota depend on the selected remote and account.
+GramHarbor verifies Drive uploads by object ID, size and MD5 when provided. Single-file downloads by ID rely on Rclone's transfer result and preserve the original filename where the backend provides it. Folder downloads use the folder ID and compare downloaded paths, sizes and available hashes. Links that require a separate resource key are unavailable through the link command. File visibility and quota depend on the selected remote and account.
+
+## Large transfers and rate limits
+
+Uploads run one at a time. The default Rclone upload chunk is 128 MiB, with
+two HTTP transactions per second and a burst of two. Chunk buffers use RAM,
+not extra disk copies. These settings reduce request frequency; they do not
+override Google's quotas or automated-traffic protections.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `DRIVE_CHUNK_MIB` | 128 | Power of two, 1–512 MiB |
+| `DRIVE_TPS_LIMIT` | 2 | HTTP transactions per second, 1–10 |
+| `DRIVE_TPS_BURST` | 2 | HTTP burst, 1–10 |
+| `DRIVE_RETRY_LIMIT` | 4 | Automatic retries after initial upload failure, 0–12 |
+| `DRIVE_RETRY_BASE_SECONDS` | 120 | Initial retry delay, 30–3600 seconds |
+| `DRIVE_RETRY_MAX_SECONDS` | 1800 | Maximum retry delay, up to 86400 seconds |
+| `DRIVE_TRANSFER_TIMEOUT_SECONDS` | 86400 | Timeout for one transfer, 60–604800 seconds |
+
+Rclone handles a small number of low-level retries; GramHarbor schedules
+bounded exponential backoff with jitter for failed upload attempts. A
+rate-limit response sets a shared, persistent Drive cooldown. The queue can
+process unrelated work during that cooldown. Check `.status ID` for the next
+retry countdown. Authentication, quota, integrity and permission failures
+require operator attention instead of automatic repeated attempts.
+
+The application checks the existing destination before retrying. It only
+reconciles an existing object when the ID, size and MD5 match; conflicting or
+unverifiable objects are left alone. An incomplete resumable upload may
+restart from byte zero after the Rclone process exits. Local sources remain
+until delivery is verified. Do not run manual Rclone uploads alongside
+GramHarbor uploads to the same destination.
+
+Task reports and journal logs provide fixed, sanitized error categories and
+exit codes rather than raw remote response bodies. If you receive persistent
+HTTP 429 responses, stop additional manual attempts, allow Google's limits
+to subside and review Google Cloud API quotas. See
+[Rclone's Drive options](https://rclone.org/drive/) and
+[Google Drive API limits](https://developers.google.com/drive/api/guides/limits).

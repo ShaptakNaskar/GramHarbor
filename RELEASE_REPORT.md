@@ -24,3 +24,14 @@ The [test matrix](TEST_MATRIX.md) records checks by area. The [command reference
 ### Transfer reliability update
 
 Adds explicit recovery for unconfirmed Telegram deliveries, opt-in parallel chunk staging, persistent queue drain, active processing time, multiline commands and paginated Drive results. Drive health uses a live quota probe cached for 60 seconds. Hash verification accepts both uppercase and lowercase MD5 keys. Existing SQLite schema version 1 is supported.
+
+### Drive reliability update
+
+Adds configurable 128 MiB upload chunks and HTTP transaction limits, one-at-a-time
+Drive uploads, persistent shared rate-limit cooldown, bounded automatic retries
+and immutable remote-object reconciliation. External process diagnostics use
+fixed categories and exit codes, without retaining raw response bodies.
+Upload progress uses active-object byte counters instead of cumulative retry
+traffic. Retry paths preserve the original owned root. Existing database
+schema version 1 remains supported. Live large-file validation is required on
+the deployment host; the new retry paths are covered by automated tests.
