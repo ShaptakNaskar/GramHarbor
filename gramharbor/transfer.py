@@ -264,8 +264,18 @@ class Transfer:
         root = Path(data["owned_root"]) if data.get("owned_root") else None
         keep = data["retain"] or not root
         reason = ""
+        if not keep:
+            for task in app.db.tasks(active=True, limit=-1):
+                if task["id"] == task_id:
+                    continue
+                other = task["data"]
+                if paths := ([other["path"]] if other.get("path") else other.get("files", [])):
+                    if any(Path(path).is_relative_to(root) or root.is_relative_to(Path(path))
+                           for path in paths):
+                        keep, reason = True, "Another active task also references these files."
+                        break
         if not keep and data.get("engine") == "qbit":
-            if app.db.get("seed", app.config.flag("QBIT_SEED")):
+            if data.get("seed") or app.db.get("seed", app.config.flag("QBIT_SEED")):
                 keep, reason = True, "Seeding policy retained the source."
             elif not data.get("unlink_engine"):
                 task = app.db.task(task_id)
@@ -278,6 +288,7 @@ class Transfer:
                     if not info["done"]:
                         raise UserError("The torrent is no longer complete. Sources were retained.")
                     app.db.update(task_id, detach_intent=True)
+                    await engine.control("pause", data["engine_id"])
                     await engine.delete(data["engine_id"])
                     try:
                         await engine.entry(data["engine_id"])
@@ -307,6 +318,8 @@ class Transfer:
             pending.append((path, boundary))
         app.db.update(task_id, "cleaning", cleaned=sorted(cleaned))
         for path, boundary in pending:
+            item = next(item for item in sources + staged if item["path"] == str(path))
+            unchanged(safe_path(boundary, path), item["stamp"])
             app.db.update(task_id, delete_intent=str(path))
             path.unlink()
             cleaned.add(str(path))

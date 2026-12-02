@@ -31,6 +31,8 @@ class Database:
             self.connection.executescript("BEGIN;" + SCHEMA + "PRAGMA user_version=1; COMMIT;")
         elif version != 1:
             raise UserError("Database schema is newer than this application.")
+        with self.connection:
+            self.connection.execute("UPDATE tasks SET status='queued' WHERE status='controlling'")
 
     def get(self, key, default=None):
         row = self.connection.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()

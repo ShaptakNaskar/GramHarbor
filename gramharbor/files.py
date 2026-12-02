@@ -222,6 +222,7 @@ def install(app):
     async def archive(event, query):
         source, = targets(query, 1)
         dest = approved(app, str(source) + ".zip")
+        disallow_active(app, source)
         disallow_active(app, dest)
         paths = await asyncio.to_thread(files_at, source)
         for path in paths:

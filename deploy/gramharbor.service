@@ -1,0 +1,33 @@
+[Unit]
+Description=GramHarbor Telegram userbot
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=8
+
+[Service]
+Type=simple
+User=gramharbor
+Group=gramharbor
+WorkingDirectory=/opt/gramharbor/current
+Environment=GRAMHARBOR_ENV=/etc/gramharbor/gramharbor.env
+ExecStart=/opt/gramharbor/current/.venv/bin/python -m gramharbor.main
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=40
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/var/lib/gramharbor /var/cache/gramharbor
+LimitNOFILE=4096
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

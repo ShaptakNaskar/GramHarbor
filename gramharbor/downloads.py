@@ -66,6 +66,7 @@ class Downloads:
         self.app = app
         self.engines = {}
         self.mounts = {}
+        self.submission = asyncio.Lock()
         config = app.config
         for key, factory, settings in (
             ("aria", Aria, ("ARIA_SECRET",)),
@@ -122,21 +123,23 @@ class Downloads:
         engine, mount = self.engines[engine_key], self.mounts[engine_key]
         root = task_root(mount, task)
         if fresh:
-            space(app, mount.local)
-            if engine_key == "qbit":
-                try:
-                    await engine.entry(engine_id)
-                except MissingJob:
-                    pass
+            async with self.submission:
+                space(app, mount.local)
+                if engine_key == "qbit":
+                    try:
+                        await engine.entry(engine_id)
+                    except MissingJob:
+                        pass
+                    else:
+                        raise UserError("This torrent already exists. Its files were left alone.")
+                root.mkdir(parents=True, exist_ok=False)
+                seed = app.db.get("seed", app.config.flag("QBIT_SEED"))
+                task = app.db.update(task_id, "submitting", engine=engine_key,
+                                     engine_id=engine_id, seed=seed)
+                if engine_key == "qbit":
+                    await engine.add(source, mount.to_container(root), f"gh-{task_id}", seed)
                 else:
-                    raise UserError("This torrent already exists. Its files were left alone.")
-            root.mkdir(parents=True, exist_ok=False)
-            task = app.db.update(task_id, "submitting", engine=engine_key, engine_id=engine_id)
-            if engine_key == "qbit":
-                await engine.add(source, mount.to_container(root), f"gh-{task_id}",
-                                 app.db.get("seed", app.config.flag("QBIT_SEED")))
-            else:
-                await engine.add(source, engine_id, mount.to_container(root))
+                    await engine.add(source, engine_id, mount.to_container(root))
             for attempt in range(5):
                 try:
                     await self.inspect(task)

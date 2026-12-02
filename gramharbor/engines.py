@@ -111,7 +111,15 @@ class Qbit:
                            content_type="application/x-bittorrent")
         else:
             data.add_field("urls", source)
-        if await self.request("POST", "torrents/add", data=data) not in {"Ok.", ""}:
+        response = await self.request("POST", "torrents/add", data=data)
+        if response in {"Ok.", ""}:
+            return
+        try:
+            outcome = json.loads(response)
+        except ValueError:
+            raise UserError("qBittorrent rejected the torrent.")
+        if (not isinstance(outcome, dict) or outcome.get("failure_count")
+                or not (outcome.get("success_count") or outcome.get("pending_count"))):
             raise UserError("qBittorrent rejected the torrent.")
 
     async def inspect(self, job_id):

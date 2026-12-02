@@ -9,6 +9,7 @@ from .config import UserError
 
 
 log = logging.getLogger(__name__)
+GENERATED = "\u2060"
 
 
 @dataclass
@@ -24,12 +25,12 @@ class Command:
 
 
 def parse(text, prefix):
-    if not text.startswith(prefix):
+    if text.startswith(GENERATED) or not text.startswith(prefix):
         return None
-    name, _, remainder = text[len(prefix):].strip().partition(" ")
-    if not name or not name.isascii():
+    tokens = text[len(prefix):].split(maxsplit=1)
+    if not tokens or not tokens[0].isascii():
         return None
-    return name.lower(), remainder.strip()
+    return tokens[0].lower(), tokens[1].strip() if len(tokens) > 1 else ""
 
 
 def arguments(text):
@@ -105,9 +106,12 @@ class App:
             await asyncio.sleep(delay)
 
     async def reply(self, event, text):
-        return await self.telegram(event.reply, text[:4000], parse_mode=None, link_preview=False)
+        return await self.telegram(event.reply, GENERATED + text[:3999], parse_mode=None,
+                                   link_preview=False)
 
     async def route(self, event):
+        if (event.raw_text or "").startswith(GENERATED):
+            return
         parsed = parse(event.raw_text or "", self.prefix)
         owner = owner_message(event, self.owner, self.config.ids("OWNER_CHATS"))
         try:

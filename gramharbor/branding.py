@@ -7,6 +7,7 @@ from tempfile import NamedTemporaryFile
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .config import UserError
+from .core import GENERATED
 
 
 MAX_IMAGE = 8 * 1024**2
@@ -68,7 +69,7 @@ class Branding:
                 attachment.name = "cover.jpg"
                 caption = text if len(text) <= 900 else self.app.name[:60]
                 await self.app.telegram(self.app.client.send_file, event.chat_id, attachment,
-                                        caption=caption, parse_mode=None, reply_to=event.id)
+                                        caption=GENERATED + caption, parse_mode=None, reply_to=event.id)
                 if len(text) <= 900:
                     return
             except Exception:
