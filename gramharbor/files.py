@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import hashlib
 import os
+import shlex
 import shutil
 import stat
 import time
@@ -15,6 +16,7 @@ from .downloads import space
 from .paths import files_at, safe_component, safe_path
 from .progress import size
 from .transfer import approved, identity, unchanged, zip_files
+from .ui import code, italic, join, lines, paragraphs, shorten
 
 
 def extract_zip(source, target, budget):
@@ -95,8 +97,10 @@ def install(app):
         values = arguments(query)
         if search and (not values or len(values) > 2):
             raise UserError("Use a name and optional page number.")
-        path = approved(app, "." if search else (values.pop(0) if values else "."))
-        needle = values.pop(0).casefold() if search else None
+        location = "." if search else (values.pop(0) if values else ".")
+        path = approved(app, location)
+        term = values.pop(0) if search else None
+        needle = term.casefold() if term else None
         page = values[0] if len(values) == 1 else "1"
         if len(values) > 1 or not page.isascii() or not page.isdecimal() or not 1 <= int(page) <= 10000:
             raise UserError("Page must be between 1 and 10000.")
@@ -114,10 +118,20 @@ def install(app):
             return sorted(items)
         entries = await asyncio.to_thread(scan)
         offset = (int(page) - 1) * 24
-        rows = [f"{'DIR' if item.is_dir() else size(item.stat().st_size):>9}  {item.relative_to(path)}"
+        ui = app.ui
+        rows = [join(code(shorten(str(item.relative_to(path)), 120)), "  ",
+                     italic("Folder" if item.is_dir() else size(item.stat().st_size)))
                 for item in entries[offset:offset + 24]]
-        await app.reply(event, f"Page {page} · {len(entries)} matching entries\n" +
-                        ("\n".join(rows) or "Empty."))
+        base = shlex.quote(term if search else location)
+        paging = ui.pagination(
+            "find" if search else "ls", page,
+            f"{base} {int(page) - 1}" if int(page) > 1 else "",
+            f"{base} {int(page) + 1}" if len(entries) > offset + 24 and int(page) < 10000 else "",
+        )
+        await app.reply(event, paragraphs(
+            ui.header("File search" if search else "Files"), ui.row("Matches", len(entries)),
+            lines(*rows) if rows else "No files on this page.", paging,
+        ))
 
     async def find(event, query):
         await listing(event, query, True)
@@ -125,18 +139,24 @@ def install(app):
     async def storage(event, _):
         roots = {config.local for config in app.downloads.mounts.values()}
         roots.add(app.config.state)
-        lines = []
+        ui = app.ui
+        volumes = []
         for root in sorted(roots):
             if root.exists():
                 usage = shutil.disk_usage(root)
-                lines.append(f"{root}\n  {size(usage.free)} available / {size(usage.total)}")
-        await app.reply(event, f"{app.name} · Storage\n" + "\n".join(lines))
+                volumes.append(lines(code(root), ui.bar(usage.used / usage.total if usage.total
+                                                        else None),
+                                     ui.row("Free", f"{size(usage.free)} / {size(usage.total)}")))
+        await app.reply(event, paragraphs(ui.header("Storage"), *volumes))
 
     async def info(event, query):
         path, = targets(query, 1)
         content = await asyncio.to_thread(files_at, path)
-        await app.reply(event, f"{path}\n{len(content)} file(s) · "
-                        f"{size(sum(item.stat().st_size for item in content))}")
+        ui = app.ui
+        await app.reply(event, paragraphs(ui.heading("File information"), code(path), lines(
+            ui.row("Files", len(content)),
+            ui.row("Size", size(sum(item.stat().st_size for item in content))),
+        )))
 
     async def checksum(event, query):
         path, = targets(query, 1)
@@ -144,13 +164,13 @@ def install(app):
         def hash_file():
             with path.open("rb") as reader:
                 return hashlib.file_digest(reader, "sha256").hexdigest()
-        await app.reply(event, await asyncio.to_thread(hash_file))
+        await app.reply(event, app.ui.row("SHA-256", await asyncio.to_thread(hash_file), mono=True))
 
     async def mkdir(event, query):
         path, = targets(query, 1)
         disallow_active(app, path)
         path.mkdir(parents=True, exist_ok=False)
-        await app.reply(event, f"Created {path}")
+        await app.reply(event, app.ui.notice("success", "Folder created", code(path)))
 
     async def move_copy(event, query, copy=False):
         source, dest = targets(query, 2)
@@ -191,7 +211,8 @@ def install(app):
                     except OSError:
                         dest.rmdir()
                         raise
-        await app.reply(event, f"{'Copied' if copy else 'Moved'} to {dest}")
+        await app.reply(event, app.ui.notice("success", "Copy complete" if copy else "Move complete",
+                                             code(dest)))
 
     async def copy(event, query):
         await move_copy(event, query, True)
@@ -208,7 +229,7 @@ def install(app):
                 unchanged(path, plan["stamp"])
                 path.unlink()
                 app.db.delete("file.remove")
-                await app.reply(event, f"Deleted {path}")
+                await app.reply(event, app.ui.notice("success", "File deleted", code(path)))
                 return
             path, = targets(query, 1)
             disallow_active(app, path)
@@ -216,8 +237,12 @@ def install(app):
             token = uuid4().hex[:10]
             app.db.set("file.remove", dict(path=str(path), stamp=stamp, token=token,
                                           until=time.time() + 180))
-            await app.reply(event, f"Review file deletion\n{path} · {size(stamp[2])}\n"
-                            f"{app.prefix}rm --confirm {token}")
+            ui = app.ui
+            heading = ui.status("warning", "Review file deletion")
+            review = lines(code(path), ui.row("Size", size(stamp[2])))
+            confirm = ui.command("rm", f"--confirm {token}")
+            for part in paragraphs(heading, review, confirm).pages():
+                await app.reply(event, part)
 
     async def archive(event, query):
         source, = targets(query, 1)
@@ -230,7 +255,7 @@ def install(app):
         space(app, dest.parent, sum(path.stat().st_size for path in paths) + 1024**2)
         async with lock:
             await asyncio.to_thread(zip_files, paths, source.parent, dest)
-        await app.reply(event, f"Archive created at {dest}")
+        await app.reply(event, app.ui.notice("success", "Archive created", code(dest)))
 
     async def extract(event, query):
         source, dest = targets(query, 2)
@@ -244,7 +269,7 @@ def install(app):
             reserve = app.db.get("min_free_mib", app.config.integer("MIN_FREE_MIB", 1024, 64, 10**6))
             limit = min(limit, max(0, free - reserve * 1024**2))
             await asyncio.to_thread(extract_zip, source, dest, limit)
-        await app.reply(event, f"Extracted to {dest}")
+        await app.reply(event, app.ui.notice("success", "Extraction complete", code(dest)))
 
     async def split(event, query):
         from .transfer import split_file
@@ -257,7 +282,10 @@ def install(app):
         async with lock:
             directory.mkdir(exist_ok=False)
             parts, digest = await asyncio.to_thread(split_file, source, directory, limit)
-        await app.reply(event, f"{len(parts)} parts at {directory}\nSHA-256: {digest}")
+        ui = app.ui
+        await app.reply(event, ui.notice("success", "Split complete", lines(
+            ui.row("Parts", len(parts)), code(directory), ui.row("SHA-256", digest, mono=True),
+        )))
 
     def disposable():
         candidates = []
@@ -276,19 +304,23 @@ def install(app):
 
     async def cleanup(event, query):
         values = arguments(query)
+        ui = app.ui
         async with lock:
             if values == ["--dry-run"]:
                 candidates = disposable()[:20]
                 if not candidates:
-                    await app.reply(event, "No verified temporary artifacts are eligible.")
+                    await app.reply(event, ui.status("idle", "No eligible temporary files"))
                     return
                 total = sum(item["stamp"][2] for item in candidates)
                 token = uuid4().hex[:10]
                 app.db.set("cleanup.review", dict(token=token, candidates=candidates,
                                                  until=time.time() + 180))
-                await app.reply(event, "\n".join(
-                    [f"{item['path']} · {size(item['stamp'][2])}" for item in candidates]
-                    + [f"Total {size(total)}", f"{app.prefix}cleanup --confirm {token}"]))
+                heading = ui.status("warning", "Review temporary files")
+                summary = lines(ui.row("Total", size(total)), ui.command("cleanup", f"--confirm {token}"))
+                rows = [join(code(item["path"]), "  ", italic(size(item["stamp"][2])))
+                        for item in candidates]
+                for part in paragraphs(heading, lines(*rows), summary).pages():
+                    await app.reply(event, part)
             elif len(values) == 2 and values[0] == "--confirm":
                 plan = app.db.get("cleanup.review")
                 if not plan or plan["token"] != values[1] or time.time() > plan["until"]:
@@ -303,7 +335,8 @@ def install(app):
                     with contextlib.suppress(OSError):
                         path.parent.rmdir()
                 app.db.delete("cleanup.review")
-                await app.reply(event, f"Removed {len(plan['candidates'])} verified temporary artifact(s).")
+                await app.reply(event, ui.notice("success", "Temporary files removed",
+                                                 ui.row("Files", len(plan["candidates"]))))
             else:
                 raise UserError(f"Use {app.prefix}cleanup --dry-run to review eligible artifacts.")
 

@@ -9,6 +9,8 @@ GramHarbor runs one asyncio process per MTProto session. The router accepts owne
 
 To add a plugin, write an `install(app)` function and register each command with `app.registry.add(name, category, usage, description, handler)`. A handler accepts `event` and the unparsed command tail. Use `app.reply` for Telegram responses, and `UserError` for actionable messages safe to show the owner. Use `available=` for optional dependencies. Sensitive commands use the default owner permission. Persist durable work in `app.db`, put long operations into `app.workflows`, and check ownership before modifying an external resource. Register the plugin in `main.py` and cover normal and denied paths in tests.
 
+`ui.py` supplies reusable Telegram message components. Pass a plain string to `app.reply` for a conversational reply or build a formatted message from `app.ui` and the span helpers. Format dynamic values through these helpers so Telethon receives escaped HTML and valid entity boundaries. The transport preserves the generated-message marker for both paths.
+
 Backend ownership requires an exact mount plus task folder and, for qBittorrent, a unique per-task tag. Cleanup records a durable exact path and file identity before unlinking, then removes empty task directories. Existing data lacks this ownership record.
 
 GramHarbor's HTTP preflight uses DNS validation for each requested hop. Its yt-dlp proxy checks the actual destination for each tunneled connection. Download engine networking remains separate. See the [deployment guide](deployment.md) for egress controls and recovery.

@@ -8,6 +8,7 @@ from uuid import uuid4
 from telethon.tl.types import User
 
 from .config import UserError
+from .ui import code, italic, join, lines, paragraphs, pre, quote, shorten
 
 
 KINDS = {"ttt": "Tic-tac-toe", "connect4": "Connect Four", "rps": "Rock-paper-scissors",
@@ -163,51 +164,63 @@ def play(game, player, value):
     return reply
 
 
-def render(game, prefix):
+def render(game, ui, notice=""):
     kind, status = game["kind"], game["status"]
     key = game["id"]
-    lines = [f"{KINDS[kind]} · {key}"]
+    names = game.get("names", ["First player", "Second player"])
+    title = lines(ui.heading(KINDS[kind]), ui.row("Game", key, mono=True))
+    players = join(names[0], "  ·  ", names[1])
     if status == "invited":
-        return "\n".join(lines + [f"Invited player can accept with {prefix}gameaccept {key}."])
+        return paragraphs(title, players, lines(
+            ui.status("queued", "Waiting for " + names[1]), ui.command("gameaccept", key),
+        ))
+    board_view = None
     if "board" in game:
         width = 3 if kind == "ttt" else 7
         board = game["board"]
-        if width == 7:
-            lines.append("1 2 3 4 5 6 7")
+        rows = ["1 2 3 4 5 6 7"] if width == 7 else []
         if width == 3:
             board = "".join(str(index) if cell == "." else cell
                             for index, cell in enumerate(board, 1))
-        lines += [" ".join(board[index:index + width]).replace(".", "·")
-                  for index in range(0, len(board), width)]
+        rows.extend(" ".join(board[index:index + width]).replace(".", "·")
+                    for index in range(0, len(board), width))
+        board_view = pre("\n".join(rows))
+        players = join(code("X"), " ", names[0], "  ·  ", code("O"), " ", names[1])
     if status == "done":
         winner = game["winner"]
-        lines.append(("First player wins." if winner == game["players"][0] else "Second player wins.")
-                     if winner else "Game ended without a winner.")
-        if game.get("reason") != "finished":
-            lines.append(game["reason"])
+        result = (ui.status("success", f"{names[game['players'].index(winner)]} wins")
+                  if winner else ui.status("idle", "Game ended without a winner"))
+        details = [italic(game["reason"])] if game.get("reason") not in {None, "finished"} else []
         if kind in {"hangman", "wordguess", "numberguess"}:
-            lines.append(f"Answer · {game['answer']}")
+            details.append(ui.row("Answer", game["answer"]))
         elif kind == "trivia":
-            lines.append("Answer · " + game["answer"][0])
+            details.append(ui.row("Answer", game["answer"][0]))
+        activity = lines(result, *details)
+    elif kind == "rps":
+        step = "reveal CHOICE SALT" if len(game["commits"]) == 2 else "commit HASH"
+        activity = lines(
+            ui.status("active", "Reveal phase" if len(game["commits"]) == 2 else "Commit phase"),
+            ui.row("Choices", f"{len(game['commits'])}/2 committed · {len(game['choices'])}/2 revealed"),
+            ui.command("move", f"{key} {step}"),
+        )
     else:
-        if kind == "rps":
-            lines.append(f"{len(game['commits'])}/2 committed · {len(game['choices'])}/2 revealed")
-            step = "reveal rock SALT" if len(game["commits"]) == 2 else "commit HASH"
-            lines.append(f"{prefix}move {key} {step}")
-        else:
-            if kind == "hangman":
-                lines.append(" ".join(letter if letter in game["guesses"] else "_"
+        prompt = None
+        move = {"ttt": "SQUARE", "connect4": "COLUMN"}.get(kind, "GUESS")
+        if kind == "hangman":
+            board_view = pre(" ".join(letter if letter in game["guesses"] else "_"
                                       for letter in game["answer"]))
-                lines.append(f"Misses {game['misses']}/6 · Used: {' '.join(game['guesses'])}")
-            elif kind == "wordguess":
-                lines.append(f"{len(game['answer'])} letters · Guesses {len(game['guesses'])}/12")
-            elif kind == "numberguess":
-                lines.append(f"Range {game['low']}–{game['high']}")
-            elif kind == "trivia":
-                lines.append(game["question"])
-            lines.append(f"{'First' if game['turn'] == 0 else 'Second'} player's turn"
-                         f" · {prefix}move {key} GUESS")
-    return "\n".join(lines)
+            prompt = lines(ui.row("Misses", f"{game['misses']}/6"),
+                           ui.row("Used", " ".join(game["guesses"]) or "None"))
+            move = "LETTER"
+        elif kind == "wordguess":
+            prompt = ui.row("Word", f"{len(game['answer'])} letters · {len(game['guesses'])}/12 guesses")
+        elif kind == "numberguess":
+            prompt = ui.row("Range", f"{game['low']}–{game['high']}")
+        elif kind == "trivia":
+            prompt = quote(game["question"])
+        activity = lines(ui.status("active", f"Turn · {names[game['turn']]}"), prompt,
+                         ui.command("move", f"{key} {move}"))
+    return paragraphs(title, players, board_view, italic(notice) if notice else None, activity)
 
 
 def scoped(game, event):
@@ -249,9 +262,13 @@ def install(app):
             raise UserError("Finish the existing challenge with this player first.")
         ttl = app.db.get("game_timeout", app.config.integer("GAME_TIMEOUT_MINUTES", 30, 1, 1440)) * 60
         game = new_game(kind, event.chat_id, app.owner, sender.id, ttl)
+        game["names"] = [
+            shorten(" ".join(app.owner_name.split()), 48),
+            shorten(" ".join((sender.first_name or "Guest").split()), 48),
+        ]
         save(game)
         app.db.set(key, [game["id"], *index[:199]])
-        await app.reply(event, render(game, app.prefix))
+        await app.reply(event, render(game, app.ui))
 
     async def accept(event, query):
         game = lookup(event, query)
@@ -260,7 +277,7 @@ def install(app):
         if game["status"] == "invited":
             game.update(status="active", until=time.time() + game["ttl"])
             save(game)
-            await app.reply(event, render(game, app.prefix))
+            await app.reply(event, render(game, app.ui))
 
     async def move(event, query):
         key, _, value = query.partition(" ")
@@ -268,12 +285,12 @@ def install(app):
         if not game:
             return
         if game["status"] == "done":
-            await app.reply(event, render(game, app.prefix))
+            await app.reply(event, render(game, app.ui))
             return
         message = play(game, event.sender_id, value)
         game["until"] = time.time() + game["ttl"]
         save(game)
-        await app.reply(event, (message + "\n" if message else "") + render(game, app.prefix))
+        await app.reply(event, render(game, app.ui, message))
 
     async def resign(event, query):
         game = lookup(event, query)
@@ -282,24 +299,35 @@ def install(app):
         opponent = next(player for player in game["players"] if player != event.sender_id)
         finish(game, opponent if game["status"] == "active" else None, "Resigned")
         save(game)
-        await app.reply(event, render(game, app.prefix))
+        await app.reply(event, render(game, app.ui))
 
     async def listing(event, _):
-        lines = [f"{app.prefix}{kind} · {name}" for kind, name in KINDS.items()]
-        lines.append(f"{app.prefix}gameaccept ID · {app.prefix}move ID GUESS · {app.prefix}resign ID")
-        lines.append("RPS uses SHA-256 of ID:choice:salt. Share the commitment before either reveal.")
-        await app.reply(event, "\n".join(lines))
+        ui = app.ui
+        await app.reply(event, paragraphs(
+            ui.heading("Play together"),
+            italic("Reply to a friend with a game command to invite them."),
+            lines(*(ui.command_row(kind, name) for kind, name in KINDS.items())),
+            ui.section("Game controls", lines(ui.command("gameaccept", "ID"),
+                                             ui.command("move", "ID GUESS"), ui.command("resign", "ID"))),
+            italic("Rock-paper-scissors uses SHA-256 of ID:choice:salt. Commit before either reveal."),
+        ))
 
     async def scoreboard(event, _):
         summary = {}
+        names = {}
         for key in app.db.get(f"game.chat.{event.chat_id}", []):
             game = app.db.get("game." + key)
             if game and game["status"] == "done" and game["winner"]:
                 winner = game["winner"]
                 summary[winner] = summary.get(winner, 0) + 1
-        rows = [f"{'Owner' if player == app.owner else f'Player {player}'} · {wins} wins"
+                if game.get("names") and winner not in names:
+                    names[winner] = game["names"][game["players"].index(winner)]
+        ui = app.ui
+        rows = [ui.row(names.get(player, "Host" if player == app.owner else f"Player {player}"),
+                       f"{wins} win{'s' if wins != 1 else ''}")
                 for player, wins in sorted(summary.items(), key=lambda item: item[1], reverse=True)]
-        await app.reply(event, "\n".join(rows[:20]) or "No wins recorded in this chat.")
+        await app.reply(event, paragraphs(ui.heading("Scoreboard"),
+                                          lines(*rows[:20]) if rows else "No wins recorded in this chat."))
 
     for kind in KINDS:
         async def begin(event, query, kind=kind):

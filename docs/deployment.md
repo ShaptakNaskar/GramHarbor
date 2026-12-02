@@ -22,7 +22,7 @@ For a fresh system without engines, an optional override is provided at `deploy/
 
 ## Branding and cover
 
-Environment values supply defaults. Persistent `.brand` changes take precedence. Set a local image with `COVER_IMAGE_PATH`, or reply to a picture with `.brand cover`. Accepted images are still JPEG, PNG or WebP, up to 8 MiB and 24 megapixels. GramHarbor downsizes the private stored cover and removes its original metadata by re-encoding it. Use `.brand cover --disable`, `--enable`, or `--remove`. `.brand reset --confirm` restores environment defaults. `COVER_CONTEXTS` controls where the cover appears. Help uses a separate text reply if the caption is too long. A missing or invalid image falls back to text.
+Environment values supply defaults. Persistent `.brand` changes take precedence. Set a local image with `COVER_IMAGE_PATH`, or reply to a picture with `.brand cover`. Accepted images are still JPEG, PNG or WebP, up to 8 MiB and 24 megapixels. GramHarbor downsizes the private stored cover and removes its original metadata by re-encoding it. Use `.brand cover --disable`, `--enable`, or `--remove`. `.brand reset --confirm` restores environment branding defaults. `COVER_CONTEXTS` controls where the cover appears and defaults to `help,start,about,branding`. Long views use a short cover caption and a separate formatted reply. A missing or invalid image falls back to text. `.theme` stores your appearance choice in SQLite.
 
 ## Upgrades and rollback
 

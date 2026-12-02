@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from telethon.errors import FloodWaitError
 
 from .config import UserError
+from .ui import GENERATED, Presentation, wire
 
 
 log = logging.getLogger(__name__)
-GENERATED = "\u2060"
 
 
 @dataclass
@@ -63,6 +63,7 @@ class Registry:
 class App:
     def __init__(self, config, db, client, owner):
         self.config, self.db, self.client, self.owner = config, db, client, owner
+        self.owner_name = "Host"
         self.registry = Registry()
         self.workflows = {}
         self.running = {}
@@ -80,6 +81,9 @@ class App:
     def enabled(self, category):
         return self.db.get(f"plugin.{category}", True)
 
+    def available(self, command):
+        return self.enabled(command.category) and (not command.available or command.available())
+
     @property
     def name(self):
         return self.db.get("brand.name", self.config.get("INSTANCE_NAME", "GramHarbor"))
@@ -89,6 +93,10 @@ class App:
         return self.db.get("brand.tagline", self.config.get(
             "INSTANCE_TAGLINE", "Your Telegram. Your cloud. Your rules."
         ))
+
+    @property
+    def ui(self):
+        return Presentation(self.db.get("ui.theme", "modern"), self.name, self.tagline, self.prefix)
 
     async def telegram(self, operation, *args, **kwargs):
         loop = asyncio.get_running_loop()
@@ -106,8 +114,8 @@ class App:
             await asyncio.sleep(delay)
 
     async def reply(self, event, text):
-        return await self.telegram(event.reply, GENERATED + text[:3999], parse_mode=None,
-                                   link_preview=False)
+        content, mode = wire(text)
+        return await self.telegram(event.reply, content, parse_mode=mode, link_preview=False)
 
     async def route(self, event):
         if (event.raw_text or "").startswith(GENERATED):
@@ -131,9 +139,13 @@ class App:
                     return
                 if owner:
                     await self.owner_action(event)
-                if not self.enabled(command.category) or (command.available and not command.available()):
+                if not self.available(command):
                     if owner:
-                        await self.reply(event, f"{command.name} is unavailable. Check help or setup.")
+                        await self.reply(event, self.ui.notice(
+                            "warning", "Command unavailable",
+                            "Check plugin settings or setup.",
+                            reference=self.ui.command("plugins"),
+                        ))
                     return
                 await command.handler(event, parsed[1])
                 return
@@ -143,11 +155,13 @@ class App:
                 for handler in self.automation:
                     await handler(event)
         except UserError as error:
-            await self.reply(event, str(error))
+            await self.reply(event, self.ui.notice("error", "Couldn’t complete command", str(error)))
         except Exception as error:
             log.warning("event_error kind=%s", type(error).__name__)
             if owner:
-                await self.reply(event, "Command failed. Check the service logs.")
+                await self.reply(event, self.ui.notice(
+                    "error", "Command failed", "Check the service logs for the error category.",
+                ))
 
     async def owner_action(self, event):
         for handler in self.owner_activity:

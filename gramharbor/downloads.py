@@ -7,8 +7,10 @@ from uuid import uuid4
 from .config import UserError
 from .core import arguments
 from .engines import Aria, MissingJob, Qbit
+from .health import service_list, snapshot
 from .paths import Mount, public_client, public_url, safe_path
 from .torrent import magnet, torrent
+from .ui import code, italic, join, lines, paragraphs
 
 
 TORRENT_LIMIT = 4 * 1024**2
@@ -150,7 +152,7 @@ class Downloads:
                     await asyncio.sleep(1)
         while True:
             _, _, info = await self.inspect(task)
-            metrics = {k: info[k] for k in ("state", "current", "total", "rate", "seeds", "peers")
+            metrics = {k: info[k] for k in ("state", "name", "current", "total", "rate", "seeds", "peers")
                        if k in info}
             app.db.update(task_id, "downloading", metrics=metrics)
             if info["failed"]:
@@ -201,7 +203,7 @@ class Downloads:
                         [dict(source=source) for source in sources]):
             task = self.app.db.create("download", **options, **payload)
             ids.append(task["id"])
-        await self.app.reply(event, "Queued · " + ", ".join(ids))
+        await self.app.reply(event, self.app.ui.queued(ids, "Download queued"))
 
     async def control(self, event, task_id, action):
         app = self.app
@@ -237,7 +239,11 @@ class Downloads:
                 app.db.update(task_id, status)
                 raise
             app.db.update(task_id, "paused" if action == "pause" else "cancelled")
-        await app.reply(event, f"{task_id} · {app.db.task(task_id)['status']}")
+        from .progress import task_stage
+
+        kind, label = task_stage(app.db.task(task_id))
+        await app.reply(event, app.ui.notice(kind, label, code(task_id),
+                                             reference=app.ui.command("status", task_id)))
 
 
 def install(app, http):
@@ -263,15 +269,26 @@ def install(app, http):
 
     async def external(event, _):
         owned = {task["data"].get("engine_id") for task in app.db.tasks(limit=-1)}
-        lines = []
+        ui = app.ui
+        health = await snapshot(app)
+        online = {item.name for item in health if item.state == "Online"}
+        jobs = []
         for engine in downloads.engines.values():
+            if engine.label not in online:
+                continue
             try:
-                lines.append(engine.label + " " + await engine.health())
-                lines.extend(f"  {identity[:12]} · {state} (external)"
-                             for identity, state in await engine.external() if identity not in owned)
+                async with asyncio.timeout(4):
+                    external_jobs = await engine.external()
+                rows = [join(code(identity[:12]), "  ", italic(state))
+                        for identity, state in external_jobs if identity not in owned]
+                if rows:
+                    jobs.append(ui.section(engine.label, lines(*rows)))
             except Exception:
-                lines.append(engine.label + " unavailable")
-        await app.reply(event, "\n".join(lines) or "No configured engines.")
+                jobs.append(ui.status("warning", f"{engine.label} job list unavailable"))
+        await app.reply(event, paragraphs(
+            ui.header("Services"), service_list(ui, health),
+            ui.section("External jobs", paragraphs(*jobs)) if jobs else None,
+        ))
 
     add("downloads", "downloads", "", "List engine health and read-only external jobs.", external,
         ("services",))

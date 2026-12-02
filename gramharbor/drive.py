@@ -12,7 +12,9 @@ from .core import arguments
 from .downloads import space
 from .paths import files_at, safe_component, safe_path
 from .process import run_tool
+from .progress import size
 from .transfer import transfer_options
+from .ui import code, italic, join, lines, paragraphs
 
 
 def remote_path(value):
@@ -167,7 +169,7 @@ def install(app):
             raise UserError("Provide one Drive file or folder link.")
         drive_link(values[0])
         task = app.db.create("drive_download", link=values[0], **options)
-        await app.reply(event, f"Drive download queued · {task['id']}")
+        await app.reply(event, app.ui.queued([task["id"]], "Drive download queued"))
 
     async def mirror(event, query):
         if "--to" in arguments(query):
@@ -185,9 +187,15 @@ def install(app):
                                    *(["--recursive"] if search else []))
         if search:
             rows = [row for row in rows if prefix.casefold() in row["Path"].casefold()]
-        lines = [f"{'DIR' if row['IsDir'] else str(row['Size']) + ' B'}  {row['Path']}"
-                 for row in rows[:30]]
-        await app.reply(event, "\n".join(lines) or "No matching Drive objects.")
+        ui = app.ui
+        entries = [join(code(row["Path"]), "  ", italic(
+            "Folder" if row["IsDir"] else size(row["Size"]) if row["Size"] >= 0 else "Size unknown"
+        )) for row in rows[:30]]
+        await app.reply(event, paragraphs(
+            ui.header("Drive search" if search else "Google Drive"),
+            ui.row("Matches", len(rows)),
+            lines(*entries) if entries else "No matching Drive objects.",
+        ))
 
     async def search(event, query):
         if not query.strip():
@@ -196,7 +204,11 @@ def install(app):
 
     async def quota(event, _):
         report = json.loads(await drive.call("about", "--json", "--", drive.target()))
-        await app.reply(event, "\n".join(f"{key.title()}: {value:,} B" for key, value in report.items()))
+        ui = app.ui
+        utilization = ui.bar(report["used"] / report["total"]) if report.get("total", 0) > 0 else None
+        await app.reply(event, paragraphs(ui.header("Drive quota"), utilization,
+                                          lines(*(ui.row(key.title(), size(value))
+                                                  for key, value in report.items()))))
 
     async def info(event, path):
         if re.fullmatch(r"[A-Za-z0-9_-]{10,160}", path):
@@ -207,14 +219,17 @@ def install(app):
             data = matches[0]
         else:
             data = await drive.listing(drive.target(path), "--stat", "--hash")
-        await app.reply(event, "\n".join(f"{key}: {data[key]}" for key in
-                        ("Path", "Name", "Size", "ID", "MimeType", "Hashes") if key in data))
+        ui = app.ui
+        await app.reply(event, paragraphs(ui.header("Drive object"), lines(*(
+            ui.row(key, data[key], mono=key in {"Path", "ID"})
+            for key in ("Path", "Name", "Size", "ID", "MimeType", "Hashes") if key in data
+        ))))
 
     async def mkdir(event, path):
         if not path:
             raise UserError("Enter a Drive directory path.")
         await drive.call("mkdir", "--", drive.target(path))
-        await app.reply(event, "Drive directory ready.")
+        await app.reply(event, app.ui.notice("success", "Drive folder ready", code(path)))
 
     async def copy(event, query):
         paths = arguments(query)
@@ -224,7 +239,7 @@ def install(app):
         item = await drive.listing(source, "--stat")
         await drive.call("copy" if item["IsDir"] else "copyto", "--immutable",
                          "--checksum", "--", source, destination)
-        await app.reply(event, "Drive copy completed.")
+        await app.reply(event, app.ui.notice("success", "Drive copy complete", code(paths[1])))
 
     commands = (
         ("gdownload", "LINK [--keep | --local-only] [--to DEST]", "Download from Drive and deliver.", download, ("gleech",)),

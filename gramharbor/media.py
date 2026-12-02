@@ -13,6 +13,7 @@ from .paths import PublicResolver, files_at, public_url, safe_path
 from .process import run_tool
 from .progress import elapsed
 from .transfer import transfer_options
+from .ui import paragraphs, pre
 
 
 QUALITY = {360, 480, 720, 1080, 1440, 2160}
@@ -253,12 +254,13 @@ def install(app):
         if mode == "formats":
             async with media.lock:
                 result = await media.invoke(values[0], "--list-formats", "--no-playlist", "--no-warnings")
-            await app.reply(event, "\n".join(result.splitlines()[-30:]))
+            await app.reply(event, paragraphs(app.ui.heading("Available formats"),
+                                              pre("\n".join(result.splitlines()[-30:]))))
             return
         if fmt:
             flags.setdefault("format", fmt)
         task = app.db.create("media", mode=mode, url=values[0], **flags, **options)
-        await app.reply(event, f"Media queued · {task['id']}")
+        await app.reply(event, app.ui.queued([task["id"]], "Media queued"))
 
     for name, mode, fmt, aliases in (
         ("video", "video", None, ("ytdl",)), ("audio", "audio", "mp3", ("music",)),

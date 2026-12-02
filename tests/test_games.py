@@ -4,6 +4,7 @@ import pytest
 
 from gramharbor.config import UserError
 from gramharbor.games import commitment, new_game, play, render, scoped
+from gramharbor.ui import Presentation
 
 
 def active(kind):
@@ -21,7 +22,7 @@ def test_board_win(kind, moves):
     for index, position in enumerate(moves.split()):
         play(game, index % 2 + 1, position)
     assert game["winner"] == 1 and game["status"] == "done"
-    assert "First player wins" in render(game, ".")
+    assert "First player wins" in render(game, Presentation()).plain
 
 
 def test_player_permission_and_turn():

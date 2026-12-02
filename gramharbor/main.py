@@ -63,6 +63,7 @@ async def run(config, login=False, check=False):
                 return
             db = Database(state / "gramharbor.sqlite")
             app = App(config, db, client, account.id)
+            app.owner_name = account.first_name or "Host"
             app.branding = Branding(app)
             admin.install(app)
             http = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True),

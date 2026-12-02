@@ -7,7 +7,7 @@ GramHarbor is a self-hosted Telegram userbot for cloud transfers, media download
 1. Install Python 3.12 or newer, or use Docker Compose. The [deployment guide](docs/deployment.md) covers both paths and the setup prompts.
 2. Create a private environment file from [.env.example](.env.example). Configure a Telegram API application and use the [account setup guide](docs/telegram.md) to authorize a session.
 3. Configure download engine URLs and path mappings. Connect [Google Drive](docs/google-drive.md) if you want mirroring.
-4. Start GramHarbor and send `.help` in Saved Messages. `.services` checks the configured engine APIs.
+4. Start GramHarbor and send `.start` in Saved Messages. `.help` opens the command directory and `.services` checks the configured engine APIs.
 
 ```text
 .help
@@ -27,6 +27,8 @@ GramHarbor is a self-hosted Telegram userbot for cloud transfers, media download
 ## Name and cover
 
 Set `INSTANCE_NAME` and `INSTANCE_TAGLINE` in the environment or change them with `.brand name` and `.brand tagline`. An optional `COVER_IMAGE_PATH` points to a local JPEG, PNG or WebP. Alternatively reply to an image with `.brand cover`. Saved instance settings take precedence over environment defaults. See [deployment and branding](docs/deployment.md).
+
+Use `.theme` to choose among `modern`, `minimal` and `terminal`. See [Telegram appearance and previews](docs/telegram-ui.md).
 
 ## Project documentation
 

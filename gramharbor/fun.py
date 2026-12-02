@@ -18,6 +18,7 @@ from telethon.tl.types import DocumentAttributeImageSize, DocumentAttributeStick
 from .branding import MAX_IMAGE, cover_bytes
 from .config import UserError
 from .process import run_tool
+from .ui import code, lines, pre, wire
 
 
 BINARY = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
@@ -85,7 +86,8 @@ def install(app):
             for step in range(1, min(5, len(text)) + 1):
                 await asyncio.sleep(1.5)
                 length = math.ceil(len(text) * step / min(5, len(text)))
-                await app.telegram(response.edit, text[:length], parse_mode=None)
+                content, mode = wire(text[:length])
+                await app.telegram(response.edit, content, parse_mode=mode)
 
     async def choose(event, query):
         options = [option.strip() for option in value(query).split("|") if option.strip()]
@@ -99,7 +101,7 @@ def install(app):
         sides = int(query or 6)
         if not 2 <= sides <= 10000:
             raise UserError("Enter a number of sides from 2 to 10000.")
-        await app.reply(event, str(secrets.randbelow(sides) + 1))
+        await app.reply(event, code(secrets.randbelow(sides) + 1))
 
     async def qr(event, query):
         image = qrcode.make(value(query, 400))
@@ -151,18 +153,20 @@ def install(app):
         name, separator, text = query.partition(" ")
         templates = app.db.get("templates", {})
         if not name:
-            await app.reply(event, "\n".join(sorted(templates)) or "No saved templates.")
+            await app.reply(event, lines(app.ui.heading("Templates"),
+                                         *(code(name) for name in sorted(templates)))
+                            if templates else "No saved templates.")
         elif re.fullmatch(r"[A-Za-z0-9_-]{1,24}", name):
             if not separator:
                 await app.reply(event, templates.get(name, "Unknown template."))
             elif text == "--remove":
                 templates.pop(name, None)
                 app.db.set("templates", templates)
-                await app.reply(event, "Template removed.")
+                await app.reply(event, app.ui.status("success", "Template removed"))
             elif len(templates) < 40 or name in templates:
                 templates[name] = value(text)
                 app.db.set("templates", templates)
-                await app.reply(event, "Template saved.")
+                await app.reply(event, app.ui.status("success", "Template saved"))
             else:
                 raise UserError("Remove a template before adding another.")
         else:
@@ -170,7 +174,7 @@ def install(app):
 
     def text_command(transform):
         async def handler(event, text):
-            await app.reply(event, str(transform(text)))
+            await app.reply(event, transform(text))
         return handler
 
     for name, pattern, description, handler, availability in (
@@ -179,7 +183,7 @@ def install(app):
         ("mock", "TEXT", "Alternate letter case.", text_command(
             lambda q: "".join(c.upper() if i % 2 else c.lower() for i, c in enumerate(value(q)))), None),
         ("ascii", "", "Show a small original ASCII drawing.",
-         text_command(lambda _: "  /\\_/\\\n ( o.o )\n  > ^ <"), None),
+         text_command(lambda _: pre("  /\\_/\\\n ( o.o )\n  > ^ <")), None),
         ("coin", "", "Flip a coin.", text_command(lambda _: secrets.choice(("Heads", "Tails"))), None),
         ("dice", "[SIDES]", "Roll a die with configurable sides.", dice, None),
         ("choose", "A | B", "Choose one of the supplied options.", choose, None),
@@ -188,7 +192,8 @@ def install(app):
         ("qr", "TEXT", "Create a QR code.", qr, None),
         ("qrread", "", "Read a QR code from a replied image.", qrread, lambda: bool(zbar)),
         ("sticker", "", "Convert a replied image to WebP sticker media.", sticker, None),
-        ("calc", "EXPRESSION", "Calculate a basic arithmetic expression.", text_command(calculate), None),
+        ("calc", "EXPRESSION", "Calculate a basic arithmetic expression.",
+         text_command(lambda q: code(calculate(q))), None),
         ("tts", "TEXT", "Generate spoken audio locally.", tts, lambda: bool(espeak)),
         ("template", "[NAME [TEXT | --remove]]", "Save or read a text template.", template, None),
     ):

@@ -7,7 +7,7 @@ from tempfile import NamedTemporaryFile
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .config import UserError
-from .core import GENERATED
+from .ui import CAPTION_LIMIT, fits, wire
 
 
 MAX_IMAGE = 8 * 1024**2
@@ -61,16 +61,18 @@ class Branding:
             return cover_bytes(source.read(MAX_IMAGE + 1))
 
     async def present(self, event, context, text):
-        contexts = self.app.config.get("COVER_CONTEXTS", "help,start,about").split(",")
+        contexts = self.app.config.get("COVER_CONTEXTS", "help,start,about,branding").split(",")
         if context in {name.strip() for name in contexts} and self.enabled() and (path := self.image()):
             try:
                 data = await asyncio.to_thread(self.read, path)
                 attachment = io.BytesIO(data)
                 attachment.name = "cover.jpg"
-                caption = text if len(text) <= 900 else self.app.name[:60]
+                complete = fits(text, CAPTION_LIMIT)
+                caption, mode = wire(text if complete else self.app.ui.header(tagline=True),
+                                     CAPTION_LIMIT)
                 await self.app.telegram(self.app.client.send_file, event.chat_id, attachment,
-                                        caption=GENERATED + caption, parse_mode=None, reply_to=event.id)
-                if len(text) <= 900:
+                                        caption=caption, parse_mode=mode, reply_to=event.id)
+                if complete:
                     return
             except Exception:
                 pass

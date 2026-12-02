@@ -6,8 +6,10 @@ import psutil
 
 from .config import UserError
 from .core import arguments
+from .health import service_list, snapshot
 from .media import QUALITY
 from .progress import elapsed, size
+from .ui import code, lines, paragraphs
 
 
 BOUNDS = {
@@ -20,11 +22,13 @@ FLAGS = {"seed", "cleanup.leech", "cleanup.mirror", "cleanup.media", "afk.groups
 
 def install(app):
     async def settings(event, query):
+        ui = app.ui
         tokens = arguments(query)
         if not tokens:
-            rows = [f"{key} = {app.db.get(key, 'environment/default')}"
+            rows = [ui.row(key, app.db.get(key, "Environment default"))
                     for key in sorted(set(BOUNDS) | FLAGS | {"prefix"})]
-            await app.reply(event, "\n".join(rows))
+            await app.reply(event, paragraphs(ui.header("Settings"), lines(*rows),
+                                              ui.command("theme")))
             return
         key, *values = tokens
         if key not in set(BOUNDS) | FLAGS | {"prefix"} or len(values) != 1:
@@ -49,9 +53,10 @@ def install(app):
             ):
                 raise UserError("Prefix must be 1–3 ASCII punctuation characters.")
             app.db.set(key, value)
-        await app.reply(event, f"Updated {key}.")
+        await app.reply(event, app.ui.notice("success", "Setting updated", code(key)))
 
     async def plugins(event, _):
+        ui = app.ui
         categories = sorted({c.category for c in app.registry.commands.values()})
         rows = []
         for category in categories:
@@ -59,8 +64,9 @@ def install(app):
             state = ("disabled" if not app.enabled(category) else
                      "available" if any(not c.available or c.available() for c in registered)
                      else "setup required")
-            rows.append(f"{category} · {state}")
-        await app.reply(event, "\n".join(rows))
+            style = {"available": "success", "disabled": "idle", "setup required": "warning"}
+            rows.append(ui.row(category.title(), ui.status(style[state], state.capitalize())))
+        await app.reply(event, paragraphs(ui.header("Plugins"), lines(*rows)))
 
     async def toggle(event, name, enabled):
         if name in {"core", "admin"} or name not in {c.category for c in app.registry.commands.values()}:
@@ -75,19 +81,36 @@ def install(app):
         await toggle(event, name, False)
 
     async def uptime(event, _):
-        await app.reply(event, f"GramHarbor service · {elapsed(asyncio.get_running_loop().time() - app.started)}\n"
-                        f"Host · {elapsed(time.time() - psutil.boot_time())}")
+        ui = app.ui
+        await app.reply(event, paragraphs(ui.header("Uptime"), lines(
+            ui.row("GramHarbor", elapsed(asyncio.get_running_loop().time() - app.started)),
+            ui.row("Host", elapsed(time.time() - psutil.boot_time())),
+        )))
 
     async def sysinfo(event, _):
         memory = psutil.virtual_memory()
         disk = psutil.disk_usage(app.config.state)
         net = psutil.net_io_counters()
-        cpu = await asyncio.to_thread(psutil.cpu_percent, 0.25)
-        await app.reply(event, f"{app.name}\nCPU {cpu}% · {psutil.cpu_count()} logical cores\n"
-                        f"Memory {size(memory.used)} / {size(memory.total)}\n"
-                        f"State disk {size(disk.free)} free\n"
-                        f"Traffic {size(net.bytes_recv)} in · {size(net.bytes_sent)} out\n"
-                        f"{len(app.db.tasks(active=True, limit=-1))} active task(s)")
+        cpu, services = await asyncio.gather(
+            asyncio.to_thread(psutil.cpu_percent, 0.25), snapshot(app),
+        )
+        ui = app.ui
+        utilization = lines(
+            ui.row("CPU", ui.bar(cpu / 100)),
+            ui.row("Memory", ui.bar(memory.percent / 100)),
+            ui.row("Storage", ui.bar(disk.percent / 100)),
+        )
+        host = lines(
+            ui.row("Host uptime", elapsed(time.time() - psutil.boot_time())),
+            ui.row("Service uptime", elapsed(asyncio.get_running_loop().time() - app.started)),
+            ui.row("Active tasks", len(app.db.tasks(active=True, limit=-1))),
+            ui.row("Memory in use", f"{size(memory.total - memory.available)} / {size(memory.total)}"),
+            ui.row("Storage free", size(disk.free)),
+            ui.row("Network total", f"{size(net.bytes_recv)} in · {size(net.bytes_sent)} out")
+            if net else None,
+        )
+        await app.reply(event, paragraphs(ui.header("System overview"), utilization, host,
+                                          ui.section("Services", service_list(ui, services))))
 
     async def ping(event, _):
         await app.reply(event, "Pong")

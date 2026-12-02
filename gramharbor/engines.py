@@ -1,4 +1,5 @@
 import json
+from pathlib import PurePosixPath
 
 import aiohttp
 from yarl import URL
@@ -42,7 +43,8 @@ class Aria:
             "status", "dir", "totalLength", "completedLength", "downloadSpeed", "files",
             "errorCode", "connections",
         ])
-        return dict(state=data["status"], directory=data["dir"],
+        names = [PurePosixPath(f["path"]).name for f in data["files"] if f["path"]]
+        return dict(state=data["status"], directory=data["dir"], name=names[0] if names else "",
                     done=data["status"] == "complete", total=int(data["totalLength"]),
                     current=int(data["completedLength"]), rate=int(data["downloadSpeed"]),
                     paths=[f["path"] for f in data["files"] if f["selected"] == "true"],
@@ -129,6 +131,7 @@ class Qbit:
             files = json.loads(await self.request("GET", "torrents/files", params={"hash": job_id}))
             paths = [row["save_path"].rstrip("/") + "/" + f["name"] for f in files if f["priority"]]
         return dict(state=row["state"], directory=row["save_path"], tags=row["tags"],
+                    name=row.get("name", ""),
                     done=row["progress"] >= 1, paths=paths, current=int(row["completed"]),
                     total=int(row["total_size"]), rate=int(row["dlspeed"]), peers=row["num_leechs"],
                     seeds=row["num_seeds"], failed=row["state"] in {"error", "missingFiles"})

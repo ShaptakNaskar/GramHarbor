@@ -1,6 +1,6 @@
 # Commands
 
-The default prefix is `.`. Send `.help` to generate the current command list and `.help COMMAND` for usage. Owner commands default to Saved Messages. Explicit owner-chat allowlists expand this. Upload destinations use the `saved` alias, optionally `drive` and named approved private channels configured as `DEST_NAME=-100…`. Verify Telegram privacy and membership for channels you approve.
+The default prefix is `.`. Send `.help` for the directory, `.help downloads` or `.help media` for a category, and `.help dl` for command usage. If a category and command share a name, add the prefix to select the command, as in `.help .downloads`. Owner commands default to Saved Messages. Explicit owner-chat allowlists expand this. Upload destinations use the `saved` alias, optionally `drive` and named approved private channels configured as `DEST_NAME=-100…`. Verify Telegram privacy and membership for channels you approve.
 
 ## Transfers
 
@@ -28,6 +28,7 @@ Use `--keep` to preserve task-owned originals after delivery. Use `--local-only`
 - `.ls [DIR] [PAGE]`, `.find NAME [PAGE]`, `.info PATH`, `.storage`, and `.disk` browse approved storage and capacity. `.mkdir`, `.mv`, `.cp`, `.rm`, `.zip`, `.unzip`, `.split`, and `.checksum` manage files within it. Extraction supports ZIP into a fresh destination. `.rm` shows the exact file and expires its confirmation after three minutes.
 - `.cleanup --dry-run` lists delivered temporary artifacts that still qualify. Confirm the exact set using `.cleanup --confirm TOKEN`.
 - `.plugins`, `.enable CATEGORY`, `.disable CATEGORY`, `.settings`, `.ping`, `.uptime`, `.sysinfo`, `.version`, `.about`, `.branding`, and `.brand` show or change runtime controls. Endpoints, chat IDs and credentials are configured in the private environment.
+- `.start` shows the welcome dashboard. `.theme [modern | minimal | terminal]` shows or changes appearance. See [Telegram appearance](telegram-ui.md).
 
 ## Automation and utilities
 

@@ -147,8 +147,9 @@ class Transfer:
             async with self.prepare_lock:
                 directory = self.staging(task_id)
                 directory.mkdir(parents=True, exist_ok=False)
-                app.db.update(task_id, "processing", staging_started=True)
                 mode = app.config.get("SPLIT_MODE", "raw")
+                preparation = "archive" if mode == "7z" or len(paths) > 1 else "split"
+                app.db.update(task_id, "processing", staging_started=True, preparation=preparation)
                 if mode == "7z":
                     space(app, directory, total + 16 * MIB)
                     listing = directory / "archive-input.txt"
@@ -401,7 +402,7 @@ def install(app):
             raise UserError("Provide one approved upload path. Quote paths with spaces.")
         path = approved(app, values[0])
         task = app.db.create("upload", path=str(path), **(options | {"retain": True}))
-        await app.reply(event, f"Upload queued · {task['id']}")
+        await app.reply(event, app.ui.queued([task["id"]], "Upload queued"))
 
     async def tgdl(event, query):
         values, options = transfer_options(app, query, "leech")
@@ -415,7 +416,7 @@ def install(app):
               or transfer.destination(options["destination"]) == event.chat_id):
             raise UserError("Choose a destination other than the attachment's source chat.")
         task = app.db.create("tgdl", attachment=[event.chat_id, item.id], **options)
-        await app.reply(event, f"Attachment queued · {task['id']}")
+        await app.reply(event, app.ui.queued([task["id"]], "Attachment queued"))
 
     transfer.queue_upload = upload
     add("upload", "transfers", "PATH [--to DEST]", "Upload an existing file or folder.", upload)
