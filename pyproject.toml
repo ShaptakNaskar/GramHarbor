@@ -10,6 +10,7 @@ requires-python = ">=3.12"
 dependencies = [
     "Telethon==1.46.0",
     "python-dotenv>=1.1,<2",
+    "aiohttp>=3.13,<4",
 ]
 
 [project.optional-dependencies]
@@ -23,6 +24,7 @@ include = ["gramharbor*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 target-version = "py312"

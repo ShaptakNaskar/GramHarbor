@@ -5,9 +5,10 @@ import logging
 import os
 import signal
 
+import aiohttp
 from telethon import TelegramClient, events
 
-from . import admin
+from . import admin, downloads
 from .config import Config, UserError, private_path
 from .core import App
 from .db import Database
@@ -46,6 +47,7 @@ async def run(config, login=False, check=False):
         client = TelegramClient(str(session), api_id, api_hash, flood_sleep_threshold=0,
                                 catch_up=False, raise_last_call_error=True)
         db = None
+        http = None
         workers = []
         try:
             if login:
@@ -61,6 +63,9 @@ async def run(config, login=False, check=False):
             db = Database(state / "gramharbor.sqlite")
             app = App(config, db, client, account.id)
             admin.install(app)
+            http = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True),
+                                         timeout=aiohttp.ClientTimeout(total=20))
+            downloads.install(app, http)
             client.add_event_handler(app.route, events.NewMessage())
             for signum in (signal.SIGTERM, signal.SIGINT):
                 with contextlib.suppress(NotImplementedError):
@@ -77,6 +82,8 @@ async def run(config, login=False, check=False):
                 worker.cancel()
             await asyncio.gather(*workers, return_exceptions=True)
             await client.disconnect()
+            if http:
+                await http.close()
             if db:
                 db.connection.close()
 

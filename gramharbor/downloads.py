@@ -1,0 +1,253 @@
+import asyncio
+import re
+import shutil
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit
+from uuid import uuid4
+
+from .config import UserError
+from .core import arguments
+from .engines import Aria, MissingJob, Qbit
+from .paths import Mount, public_client, public_url, safe_path
+from .torrent import magnet, torrent
+
+
+TORRENT_LIMIT = 4 * 1024**2
+
+
+def space(app, directory, extra=0):
+    floor = app.db.get("min_free_mib", app.config.integer("MIN_FREE_MIB", 1024, 64, 10**6))
+    if shutil.disk_usage(directory).free < floor * 1024**2 + extra:
+        raise UserError("Insufficient disk space above the configured reserve.")
+
+
+async def probe(url, fetch):
+    if urlsplit(url).scheme == "ftp":
+        await public_url(url, ("ftp",))
+        return url, None
+    async with public_client() as http:
+        for _ in range(6):
+            await public_url(url)
+            async with http.get(url, allow_redirects=False, headers={"Range": "bytes=0-0"}
+                                if not fetch else {}) as response:
+                if response.status in {301, 302, 303, 307, 308}:
+                    location = response.headers.get("Location")
+                    if not location:
+                        break
+                    url = urljoin(url, location)
+                    continue
+                response.raise_for_status()
+                if fetch or response.content_type in {"application/x-bittorrent",
+                                                       "application/bittorrent"}:
+                    if not fetch:
+                        return await probe(url, True)
+                    data = bytearray()
+                    async for chunk in response.content.iter_chunked(65536):
+                        data.extend(chunk)
+                        if len(data) > TORRENT_LIMIT:
+                            raise UserError("Torrent metadata exceeds 4 MiB.")
+                    return url, bytes(data)
+                return url, None
+    raise UserError("The source redirected too many times or returned an invalid redirect.")
+
+
+def task_root(mount, task):
+    return safe_path(mount.local, mount.local / "gramharbor" /
+                     ("stored" if task["data"]["retain"] else "jobs") / task["id"])
+
+
+def owns(info, path, task_id, engine):
+    return (info["directory"].rstrip("/") == path.rstrip("/")
+            and (engine != "qbit" or f"gh-{task_id}" in
+                 {tag.strip() for tag in info["tags"].split(",")}))
+
+
+class Downloads:
+    def __init__(self, app, http):
+        self.app = app
+        self.engines = {}
+        self.mounts = {}
+        config = app.config
+        for key, factory, settings in (
+            ("aria", Aria, ("ARIA_SECRET",)),
+            ("qbit", Qbit, ("QBIT_USERNAME", "QBIT_PASSWORD")),
+        ):
+            endpoint = config.get(key.upper() + "_URL")
+            host = config.get(key.upper() + "_ROOT")
+            if endpoint and host:
+                self.engines[key] = factory(http, endpoint, *(config.get(k) for k in settings))
+                self.mounts[key] = Mount(host, config.get(key.upper() + "_CONTAINER", "/downloads"))
+
+    async def source(self, value, attachment=False):
+        if attachment:
+            return "qbit", await torrent(value), value
+        if value.startswith("magnet:"):
+            digest, value = await magnet(value)
+            return "qbit", digest, value
+        value, blob = await probe(value, urlsplit(value).path.lower().endswith(".torrent"))
+        if blob is not None:
+            return "qbit", await torrent(blob), blob
+        return "aria", uuid4().hex[:16], value
+
+    async def inspect(self, task):
+        data = task["data"]
+        mount = self.mounts[data["engine"]]
+        engine = self.engines[data["engine"]]
+        root = task_root(mount, task)
+        info = await engine.inspect(data["engine_id"])
+        if not owns(info, mount.to_container(root), task["id"], data["engine"]):
+            raise UserError("Engine job belongs to another download or its location changed.")
+        return root, engine, info
+
+    async def execute(self, task_id):
+        app, task = self.app, self.app.db.task(task_id)
+        data = task["data"]
+        engine_key, engine_id = data.get("engine"), data.get("engine_id")
+        source = None
+        fresh = not engine_id
+        if fresh:
+            attachment = "attachment" in data
+            if attachment:
+                chat, message = data["attachment"]
+                item = await app.client.get_messages("me" if chat == app.owner else chat, ids=message)
+                if not item or not item.file or (item.file.size or 0) > TORRENT_LIMIT:
+                    raise UserError("Torrent attachment is missing or exceeds 4 MiB.")
+                source = await app.telegram(app.client.download_media, item, file=bytes)
+            engine_key, engine_id, source = await self.source(source if attachment else data["source"],
+                                                              attachment)
+        if engine_key not in self.engines:
+            raise UserError("Configure the selected download engine and its host path.")
+        engine, mount = self.engines[engine_key], self.mounts[engine_key]
+        root = task_root(mount, task)
+        if fresh:
+            space(app, mount.local)
+            if engine_key == "qbit":
+                try:
+                    await engine.entry(engine_id)
+                except MissingJob:
+                    pass
+                else:
+                    raise UserError("This torrent already exists. Its files were left alone.")
+            root.mkdir(parents=True, exist_ok=False)
+            task = app.db.update(task_id, "submitting", engine=engine_key, engine_id=engine_id)
+            if engine_key == "qbit":
+                await engine.add(source, mount.to_container(root), f"gh-{task_id}",
+                                 app.db.get("seed", app.config.flag("QBIT_SEED")))
+            else:
+                await engine.add(source, engine_id, mount.to_container(root))
+            for attempt in range(5):
+                try:
+                    await self.inspect(task)
+                    break
+                except MissingJob:
+                    if attempt == 4:
+                        raise
+                    await asyncio.sleep(1)
+        while True:
+            _, _, info = await self.inspect(task)
+            metrics = {k: info[k] for k in ("state", "current", "total", "rate", "seeds", "peers")
+                       if k in info}
+            app.db.update(task_id, "downloading", metrics=metrics)
+            if info["failed"]:
+                raise UserError(f"{engine.label} reported a failed or removed download.")
+            if info["done"]:
+                files = [mount.to_host(name, root) for name in info["paths"]]
+                if not files or any(not path.is_file() for path in files):
+                    raise UserError("Downloaded files could not be verified in the configured mount.")
+                app.db.update(task_id, "completed", files=[str(path) for path in files], kept=True)
+                return
+            if info["state"] == "paused" or info["state"].startswith(("stopped", "paused")):
+                app.db.update(task_id, "paused")
+                return
+            try:
+                space(app, root, max(info["total"] - info["current"], 0))
+            except UserError:
+                await engine.control("pause", engine_id)
+                app.db.update(task_id, "paused", error="Disk reserve reached; free space before resuming.")
+                return
+            await asyncio.sleep(3)
+
+    async def submit(self, event, query):
+        tokens = arguments(query)
+        flags = {token for token in tokens if token.startswith("--")}
+        sources = [token for token in tokens if not token.startswith("--")]
+        if flags - {"--keep", "--local-only"}:
+            raise UserError("Use only --keep or --local-only with local storage.")
+        attachment = None
+        if not sources and event.is_reply:
+            reply = await event.get_reply_message()
+            if reply and reply.file and (reply.file.name or "").lower().endswith(".torrent"):
+                attachment = [event.chat_id, reply.id]
+            elif reply:
+                sources = re.findall(r"(?:https?://|ftp://|magnet:\?)[^\s<>]+", reply.raw_text or "")
+        if len(sources) > 10 or (not sources and not attachment):
+            raise UserError("Provide 1–10 URLs or magnets, or reply to a torrent attachment.")
+        if any(urlsplit(source).scheme not in {"https", "http", "ftp", "magnet"} for source in sources):
+            raise UserError("Provide HTTP(S), FTP or magnet links.")
+        ids = []
+        for payload in ([dict(attachment=attachment)] if attachment else
+                        [dict(source=source) for source in sources]):
+            task = self.app.db.create("download", retain=True, **payload)
+            ids.append(task["id"])
+        await self.app.reply(event, "Queued for local storage: " + ", ".join(ids))
+
+    async def control(self, event, task_id, action):
+        app = self.app
+        task = app.db.task(task_id)
+        status, data = task["status"], task["data"]
+        if action == "retry":
+            if status != "failed":
+                raise UserError("Only failed tasks can be retried.")
+            app.db.update(task_id, "queued", error=None)
+        elif action == "resume":
+            if status != "paused":
+                raise UserError("Only paused tasks can be resumed.")
+            if data.get("engine_id"):
+                _, engine, info = await self.inspect(task)
+                if not info["done"]:
+                    await engine.control("resume", data["engine_id"])
+            app.db.update(task_id, "queued", error=None)
+        elif status in {"completed", "failed", "cancelled"}:
+            raise UserError("This task is already closed.")
+        else:
+            if running := app.running.get(task_id):
+                running.cancel()
+                await asyncio.gather(running, return_exceptions=True)
+            task = app.db.task(task_id)
+            data = task["data"]
+            if data.get("engine_id"):
+                _, engine, info = await self.inspect(task)
+                if not info["done"]:
+                    await engine.control(action, data["engine_id"])
+            app.db.update(task_id, "paused" if action == "pause" else "cancelled")
+        await app.reply(event, f"{task_id} · {app.db.task(task_id)['status']}")
+
+
+def install(app, http):
+    downloads = app.downloads = Downloads(app, http)
+    app.workflows["download"] = downloads.execute
+    add = app.registry.add
+    add("store", "downloads", "URL_OR_MAGNET", "Download to persistent local storage.",
+        downloads.submit, available=lambda: bool(downloads.engines))
+
+    def handler(action):
+        async def command(event, query):
+            await downloads.control(event, query, action)
+        return command
+
+    for action in ("pause", "resume", "cancel", "retry"):
+        add(action, "downloads", "ID", f"{action.capitalize()} a GramHarbor job.", handler(action))
+
+    async def external(event, _):
+        owned = {task["data"].get("engine_id") for task in app.db.tasks(limit=-1)}
+        lines = []
+        for engine in downloads.engines.values():
+            try:
+                lines.append(engine.label + " " + await engine.health())
+                lines.extend(f"  {identity[:12]} · {state} (external)"
+                             for identity, state in await engine.external() if identity not in owned)
+            except Exception:
+                lines.append(engine.label + " unavailable")
+        await app.reply(event, "\n".join(lines) or "No configured engines.")
+
+    add("downloads", "downloads", "", "List engine health and read-only external jobs.", external)
